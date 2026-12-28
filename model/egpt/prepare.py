@@ -35,10 +35,10 @@ import hashlib
 import json
 import random
 import re
+import sys
 import time
+from array import array
 from pathlib import Path
-
-import numpy as np
 
 from .clean import normalise, is_usable
 from .tokenizer import CharTokenizer
@@ -149,30 +149,57 @@ def main():
     # ample here and halves the file size versus int32.
     assert tokenizer.vocab_size < 2**16
     print("tokenising ...")
-    train_ids: list[int] = []
-    val_ids: list[int] = []
+    # Stream to disk in fixed-size buffers rather than building one list.
+    # The full corpus is ~295M tokens; a Python list of that many ints costs
+    # ~2.3 GB of pointers even though every value fits in two bytes, and it
+    # would die at the very end of a ten-minute run. array("H") is a packed
+    # uint16 buffer -- 2 bytes per token, flushed every few million.
+    FLUSH_EVERY = 8_000_000
+    buffers = {"train": array("H"), "val": array("H")}
+    handles = {name: open(processed / f"{name}.bin", "wb") for name in buffers}
+    counts = {"train": 0, "val": 0}
     sample_lines: list[str] = []
-    with open(out_path, encoding="utf-8") as f:
-        for i, line in enumerate(f):
-            line = line.rstrip("\n")
-            ids = tokenizer.encode(line, add_eot=True)
-            (val_ids if random.random() < args.val_frac else train_ids).extend(ids)
-            if i < args.sample_lines:
-                sample_lines.append(line)
+
+    def flush(name: str, force: bool = False) -> None:
+        buf = buffers[name]
+        if force or len(buf) >= FLUSH_EVERY:
+            buf.tofile(handles[name])
+            counts[name] += len(buf)
+            del buf[:]
+
+    try:
+        with open(out_path, encoding="utf-8") as f:
+            for i, line in enumerate(f):
+                line = line.rstrip("\n")
+                split = "val" if random.random() < args.val_frac else "train"
+                buffers[split].extend(tokenizer.encode(line, add_eot=True))
+                flush(split)
+                if i < args.sample_lines:
+                    sample_lines.append(line)
+        for name in buffers:
+            flush(name, force=True)
+    finally:
+        for h in handles.values():
+            h.close()
+
+    # uint16 is little-endian on every machine this runs on, but array("H")
+    # uses native byte order -- assert rather than silently produce a file that
+    # a big-endian reader would misinterpret.
+    assert sys.byteorder == "little", "uint16 .bin files assume little-endian"
 
     (sample_dir / "masri_sample.txt").write_text("\n".join(sample_lines) + "\n", encoding="utf-8")
 
-    for name, ids in (("train", train_ids), ("val", val_ids)):
-        arr = np.array(ids, dtype=np.uint16)
-        arr.tofile(processed / f"{name}.bin")
-        print(f"  {name}.bin  {len(arr):>13,} tokens  ({arr.nbytes / 1e6:.0f} MB)")
+    for name in ("train", "val"):
+        n = counts[name]
+        print(f"  {name}.bin  {n:>13,} tokens  ({n * 2 / 1e6:.0f} MB)")
+    train_tokens, val_tokens = counts["train"], counts["val"]
 
     meta = {
         "source": str(args.raw.name),
         "tokenizer": "char",
         "vocab_size": tokenizer.vocab_size,
-        "train_tokens": len(train_ids),
-        "val_tokens": len(val_ids),
+        "train_tokens": train_tokens,
+        "val_tokens": val_tokens,
         "stats": stats,
         "filters": {
             "min_arabic_ratio": args.min_arabic_ratio,
