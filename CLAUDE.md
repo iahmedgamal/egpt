@@ -19,6 +19,54 @@ The point is not to beat a frontier model. The point is:
    vs quality-out. Nobody has measured this for Masri.
 3. **Be good at one narrow thing** — short Egyptian posts — rather than badly general.
 4. **Be a reference for other people.** Public, MIT, readable, negative results included.
+5. **Scale up to 3B parameters, from scratch.** The long-range goal. See below — it is a
+   data-collection project before it is a training project.
+
+## Long-range goal: a 3B-parameter Masri model
+
+Settled as the direction. Still from scratch — fine-tuning an existing multilingual base
+would be far cheaper and better, and is explicitly ruled out below, so this is the harder
+road taken deliberately.
+
+The binding constraint is **text, not money**. At Chinchilla's ~20 tokens per parameter,
+3B parameters wants **60B tokens**. Derived from this repo's own measurements (1.82 UTF-8
+bytes per cleaned Masri character, 41.3% cleaning survival, 13.4% with the Kaggle export's
+dialect filter):
+
+| | character-level | byte-level BPE (what 3B would use) |
+|---|---|---|
+| 60B tokens is | 60B characters | 180B characters |
+| **cleaned text** | 109 GB | **327 GB** |
+| raw to collect (41% survives) | 264 GB | 793 GB |
+| raw if dialect-filtered (13%) | 814 GB | 2.4 TB |
+| equivalent tweets | 1.0B | 3.1B |
+
+Current corpus: **1.5 GB raw, 0.48 GB cleaned.** The target is ~680x more cleaned text.
+
+Training cost once the data exists: 1.08e21 FLOPs — about **32 H100-days (~$3,300)** at 40%
+MFU. Memory for AdamW mixed precision is ~48 GB of weights, master copy, moments and
+gradients before activations, so it needs an 80 GB card or sharding. A 4090 cannot hold it.
+
+**What has to change in the code before this is possible**, each one a real failure at scale:
+
+- **Tokenizer.** Character-level does not survive the jump: 256 characters of context is
+  nothing for a 3B model. BPE stops being experiment 2 and becomes a prerequisite.
+- **Dedup.** `prepare.py` keeps an 8-byte digest per kept document in RAM — 36 MB today,
+  **24 GB at 3B documents**. Needs a disk-backed set or a Bloom filter.
+- **Preparation throughput.** 1.5 GB took 532 s single-threaded; 800 GB is ~78 hours. Must
+  become parallel.
+- **Storage.** A 120 GB `train.bin` does not fit a pod's container disk. Network volume,
+  which bills monthly whether or not a GPU is attached.
+- **Distributed training.** Single-GPU `train.py` has no FSDP or DDP path.
+
+**[OPEN]** Where the text comes from, and under what rights. 327 GB of Egyptian dialect is
+far more than Twitter can supply; it means web-scale collection (Common Crawl and similar)
+plus a dialect classifier better than the current lexical-marker heuristic, which has no
+measured accuracy. The rights question that kept the 11M-tweet dump out of this repo gets
+harder, not easier, at 680x the size.
+
+The data ladder stays the priority regardless. Knowing how little text is enough is what
+tells us whether 60B tokens is the right target or an expensive guess.
 
 ## Non-goals
 
@@ -85,6 +133,9 @@ Re-derive with `python -m egpt.prepare --limit N`; don't restate these from memo
 | 2 | How much Masri the author hand-writes for the held-out **gold evaluation set** (needed before any quality claim is meaningful). |
 | 3 | Whether synthetic LLM-generated Masri becomes its own rung on the data ladder. |
 | 4 | Topic conditioning: a control token per topic, or prompt-only. |
+| 5 | Where 327 GB of Egyptian Arabic comes from, and under what rights. |
+| 6 | Dialect identification at web scale — the current lexical-marker filter is a heuristic with no measured accuracy. |
+| 7 | Whether the 3B run is funded as one $3,300 job or staged through 85M and 500M rungs first. |
 
 ## House rules for Claude
 
