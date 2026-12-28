@@ -1,16 +1,35 @@
+# Deployed through Coolify, which terminates SSL and routes the domain itself --
+# so no ports are published here and no proxy labels are needed, same as the
+# other shankout.dev projects.
 services:
   backend:
     build:
       context: .
       dockerfile: server/Dockerfile
-    volumes:
-      # The trained model. Point this at whichever run you want to serve.
-      - ./model/out/smoke:/app/checkpoints:ro
-      - ./model/data/processed/tokenizer.json:/app/checkpoints/tokenizer.json:ro
+      # The checkpoint is fetched from the Hugging Face Hub during the build and
+      # verified against a pinned digest, so the image is self-contained: there
+      # is no volume to populate by hand on a new server. To serve a different
+      # model, change these and rebuild.
+      args:
+        MODEL_REPO: shankout/egpt-micro
+        MODEL_REVISION: main
+        MODEL_SHA256: 1543bc8104d860bd930f351bc2687531cc6684275ae5842473e3bdbbb6ed3a23
+    environment:
+      # Browsers are served the app from the frontend container, which proxies
+      # /api/ internally, so same-origin requests need no CORS exception.
+      EGPT_ORIGINS: ${EGPT_ORIGINS:-https://egpt.shankout.dev}
+      EGPT_DEVICE: cpu
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health').status==200 else 1)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     restart: unless-stopped
 
   frontend:
     build: ./web
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     restart: unless-stopped
