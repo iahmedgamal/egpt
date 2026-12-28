@@ -1,0 +1,255 @@
+"""Train EGPT.
+
+    python -m egpt.train --config configs/smoke.json      # minutes, on a laptop
+    python -m egpt.train --config configs/micro.json      # hours, on a GPU
+
+Any config key can be overridden from the command line:
+    python -m egpt.train --config configs/micro.json --max_iters 20000 --lr 6e-4
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import time
+from contextlib import nullcontext
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from .model import EGPT, GPTConfig
+from .tokenizer import CharTokenizer
+
+DEFAULTS = dict(
+    # data
+    data_dir="data/processed",
+    out_dir="out/run",
+    # model
+    block_size=256, n_layer=6, n_head=6, n_embd=384, dropout=0.0,
+    # optimisation
+    batch_size=64, grad_accum=1,
+    lr=1e-3, min_lr=1e-4, warmup_iters=200, max_iters=5000,
+    weight_decay=0.1, beta1=0.9, beta2=0.95, grad_clip=1.0,
+    # evaluation / logging
+    eval_interval=250, eval_iters=50, log_interval=10,
+    sample_interval=500, sample_tokens=160,
+    # runtime
+    device="auto", dtype="auto", compile=False, seed=1337,
+)
+
+
+def pick_device(requested: str) -> str:
+    if requested != "auto":
+        return requested
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+def pick_dtype(requested: str, device_type: str) -> str:
+    """bfloat16 where it is supported, float32 otherwise.
+
+    bf16 has the same exponent range as fp32, so unlike fp16 it does not need
+    loss scaling -- you get roughly 2x throughput for free. MPS support for it
+    is still patchy, so Apple silicon stays on fp32.
+    """
+    if requested != "auto":
+        return requested
+    if device_type == "cuda" and torch.cuda.is_bf16_supported():
+        return "bfloat16"
+    return "float32"
+
+
+def load_split(data_dir: Path, split: str) -> np.ndarray:
+    path = data_dir / f"{split}.bin"
+    if not path.exists():
+        raise SystemExit(f"{path} not found. Run:  python -m egpt.prepare --raw ../firebaseData.json")
+    # memmap, not read: train.bin can be hundreds of MB and only the sampled
+    # windows are ever touched, so let the OS page it in.
+    return np.memmap(path, dtype=np.uint16, mode="r")
+
+
+def get_batch(data: np.ndarray, cfg, device: str):
+    """Sample batch_size random windows of block_size+1 tokens.
+
+    x is the window, y is the same window shifted one position left: at every
+    position the model predicts the next token. One forward pass therefore
+    produces block_size training signals per sequence, not one.
+    """
+    ix = torch.randint(len(data) - cfg["block_size"] - 1, (cfg["batch_size"],))
+    x = torch.stack([torch.from_numpy(data[i:i + cfg["block_size"]].astype(np.int64)) for i in ix])
+    y = torch.stack([torch.from_numpy(data[i + 1:i + 1 + cfg["block_size"]].astype(np.int64)) for i in ix])
+    if device.startswith("cuda"):
+        x, y = x.pin_memory().to(device, non_blocking=True), y.pin_memory().to(device, non_blocking=True)
+    else:
+        x, y = x.to(device), y.to(device)
+    return x, y
+
+
+def lr_at(it: int, cfg) -> float:
+    """Linear warmup, then cosine decay to min_lr.
+
+    PAPER: inverse-square-root decay with 4000 warmup steps, which post-norm
+    needed to stay stable. Pre-norm does not, and cosine is the current default
+    because it spends more of the run at a useful learning rate.
+    """
+    if it < cfg["warmup_iters"]:
+        return cfg["lr"] * (it + 1) / (cfg["warmup_iters"] + 1)
+    if it >= cfg["max_iters"]:
+        return cfg["min_lr"]
+    progress = (it - cfg["warmup_iters"]) / max(1, cfg["max_iters"] - cfg["warmup_iters"])
+    coeff = 0.5 * (1.0 + math.cos(math.pi * progress))
+    return cfg["min_lr"] + coeff * (cfg["lr"] - cfg["min_lr"])
+
+
+@torch.no_grad()
+def estimate_loss(model, splits, cfg, device, ctx):
+    """Average loss over eval_iters batches.
+
+    A single batch's loss is noisy enough to hide real progress, so never make
+    a decision on one.
+    """
+    model.eval()
+    out = {}
+    for name, data in splits.items():
+        losses = torch.zeros(cfg["eval_iters"])
+        for k in range(cfg["eval_iters"]):
+            x, y = get_batch(data, cfg, device)
+            with ctx:
+                _, loss = model(x, y)
+            losses[k] = loss.item()
+        out[name] = losses.mean().item()
+    model.train()
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Train EGPT.")
+    ap.add_argument("--config", type=Path, default=None)
+    args, extra = ap.parse_known_args()
+
+    cfg = dict(DEFAULTS)
+    if args.config:
+        cfg.update(json.loads(args.config.read_text()))
+    # CLI overrides, typed from the default they replace.
+    it = iter(extra)
+    for tok in it:
+        if not tok.startswith("--"):
+            raise SystemExit(f"unexpected argument {tok!r}")
+        key = tok[2:]
+        if key not in cfg:
+            raise SystemExit(f"unknown config key {key!r}. Known keys: {', '.join(sorted(cfg))}")
+        val = next(it)
+        cfg[key] = type(cfg[key])(val) if not isinstance(cfg[key], bool) else val.lower() in ("1", "true", "yes")
+
+    torch.manual_seed(cfg["seed"])
+    device = pick_device(cfg["device"])
+    device_type = "cuda" if device.startswith("cuda") else device
+    dtype = pick_dtype(cfg["dtype"], device_type)
+    ctx = (nullcontext() if device_type in ("cpu", "mps") or dtype == "float32"
+           else torch.autocast(device_type=device_type, dtype=getattr(torch, dtype)))
+    if device_type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
+    data_dir = Path(cfg["data_dir"])
+    tokenizer = CharTokenizer.load(data_dir / "tokenizer.json")
+    splits = {"train": load_split(data_dir, "train"), "val": load_split(data_dir, "val")}
+
+    model_cfg = GPTConfig(
+        vocab_size=tokenizer.vocab_size,
+        block_size=cfg["block_size"], n_layer=cfg["n_layer"],
+        n_head=cfg["n_head"], n_embd=cfg["n_embd"], dropout=cfg["dropout"],
+    )
+    model = EGPT(model_cfg).to(device)
+    optimizer, (n_decay, n_nodecay) = model.configure_optimizers(
+        cfg["weight_decay"], cfg["lr"], (cfg["beta1"], cfg["beta2"]), device_type)
+
+    if cfg["compile"]:
+        print("compiling (one-off, takes a minute) ...")
+        model = torch.compile(model)
+
+    tokens_per_step = cfg["batch_size"] * cfg["block_size"] * cfg["grad_accum"]
+    print(f"device {device} / dtype {dtype}")
+    print(f"params {model.num_params():,} ({model.num_params(non_embedding=True):,} non-embedding)")
+    print(f"vocab {tokenizer.vocab_size} | train {len(splits['train']):,} tokens | val {len(splits['val']):,}")
+    print(f"{tokens_per_step:,} tokens/step x {cfg['max_iters']:,} steps "
+          f"= {tokens_per_step * cfg['max_iters'] / 1e6:.0f}M tokens "
+          f"({tokens_per_step * cfg['max_iters'] / max(1, len(splits['train'])):.2f} epochs)")
+
+    out_dir = Path(cfg["out_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "config.json").write_text(json.dumps(cfg, indent=2))
+    log_path = out_dir / "log.jsonl"
+
+    best_val = float("inf")
+    x, y = get_batch(splits["train"], cfg, device)
+    t_last = time.time()
+
+    for step in range(cfg["max_iters"] + 1):
+        lr = lr_at(step, cfg)
+        for group in optimizer.param_groups:
+            group["lr"] = lr
+
+        if step % cfg["eval_interval"] == 0 or step == cfg["max_iters"]:
+            losses = estimate_loss(model, splits, cfg, device, ctx)
+            # Bits per character is the interpretable number for a char model:
+            # the average number of bits needed to encode one character. Lower
+            # is better; ~1.5 bpc means genuinely fluent text.
+            bpc = losses["val"] / math.log(2)
+            print(f"step {step:>6} | train {losses['train']:.4f} | val {losses['val']:.4f} "
+                  f"| {bpc:.3f} bpc | lr {lr:.2e}")
+            with open(log_path, "a") as f:
+                f.write(json.dumps({"step": step, "lr": lr, "bpc": bpc, **losses}) + "\n")
+            if losses["val"] < best_val and step > 0:
+                best_val = losses["val"]
+                torch.save({
+                    "model": (model._orig_mod if hasattr(model, "_orig_mod") else model).state_dict(),
+                    "model_config": model_cfg.__dict__,
+                    "config": cfg, "step": step, "val_loss": best_val,
+                }, out_dir / "ckpt.pt")
+
+        if cfg["sample_interval"] and step % cfg["sample_interval"] == 0 and step > 0:
+            prompt = torch.full((1, 1), tokenizer.eot_id, dtype=torch.long, device=device)
+            raw = (model._orig_mod if hasattr(model, "_orig_mod") else model)
+            out = raw.generate(prompt, cfg["sample_tokens"], temperature=0.8, top_k=40)
+            print("  sample:", tokenizer.decode(out[0].tolist()).replace("\n", " / ").strip())
+            model.train()
+
+        if step == cfg["max_iters"]:
+            break
+
+        # Gradient accumulation: run several forward/backward passes before
+        # stepping, to get a large effective batch on a small GPU.
+        for micro in range(cfg["grad_accum"]):
+            with ctx:
+                _, loss = model(x, y)
+                loss = loss / cfg["grad_accum"]
+            # Fetch the next batch while the GPU works through the backward pass.
+            x, y = get_batch(splits["train"], cfg, device)
+            loss.backward()
+
+        if cfg["grad_clip"]:
+            torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["grad_clip"])
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+
+        if step % cfg["log_interval"] == 0 and step > 0:
+            dt = time.time() - t_last
+            t_last = time.time()
+            per_step = dt / cfg["log_interval"]
+            eta = per_step * (cfg["max_iters"] - step)
+            print(f"  iter {step:>6} | loss {loss.item() * cfg['grad_accum']:.4f} "
+                  f"| {per_step * 1000:.0f} ms/step | {tokens_per_step / per_step / 1000:.0f}k tok/s "
+                  f"| eta {eta / 60:.0f}m")
+
+    print(f"\nbest val loss {best_val:.4f} ({best_val / math.log(2):.3f} bpc) -> {out_dir / 'ckpt.pt'}")
+
+
+if __name__ == "__main__":
+    main()

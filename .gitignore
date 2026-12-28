@@ -1,0 +1,40 @@
+# ---- data: the raw corpus never enters git ----
+firebaseData.json
+model/data/raw/
+model/data/processed/
+*.bin
+*.npy
+!model/data/sample/*
+
+# ---- training artefacts ----
+model/out/
+model/runs/
+*.pt
+*.ckpt
+wandb/
+
+# ---- python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.uv/
+*.egg-info/
+.ipynb_checkpoints/
+.pytest_cache/
+
+# ---- node / web ----
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# ---- env & os ----
+.env
+.env.local
+.DS_Store
+*.log
+
+# Kaggle export staging — 112 MB of tweet text with unestablished
+# redistribution rights. Never commit.
+kaggle/
