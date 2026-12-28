@@ -37,7 +37,33 @@ HASHTAG_RE = re.compile(r"#(\w+)")
 # stretched vowels otherwise invent hundreds of distinct "words".
 REPEAT_RE = re.compile(r"(.)\1{3,}")
 WS_RE = re.compile(r"\s+")
-ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]")
+# Invisible characters. Measured on the full corpus: U+FE0F (variation
+# selector-16, the "render the previous character as emoji" marker) appears
+# 652,318 times, and the bidi isolates U+2066/U+2069 another 196,000. They are
+# invisible, so a model that learns to emit them produces text that looks
+# correct and is not. Also caught: zero-width joiners, invisible separators,
+# Hangul fillers used as blank padding, and the Unicode tag block.
+INVISIBLE_RE = re.compile(
+    "["
+    "\u00ad"                 # soft hyphen
+    "\u061c"                 # Arabic letter mark
+    "\u115f\u1160\u3164"     # Hangul fillers -- used as invisible padding
+    "\u17b4\u17b5"           # Khmer inherent vowels
+    "\u180e"                 # Mongolian vowel separator
+    "\u200b-\u200f"          # zero-width space/joiner/non-joiner, LRM, RLM
+    "\u202a-\u202e"          # bidi embedding/override
+    "\u2060-\u2064"          # word joiner, invisible times/separator/plus
+    "\u2066-\u2069"          # bidi isolates
+    "\ufe00-\ufe0f"          # variation selectors
+    "\ufeff"                 # BOM / zero-width no-break space
+    "\U000e0000-\U000e007f"  # tag characters
+    "]"
+)
+
+# Combining marks that survive the tashkeel strip: enclosing keycaps, stray
+# Latin diacritics from mojibake, Arabic marks outside the tashkeel range.
+# Anything in Mn/Me that is not wanted gets dropped by category below, so this
+# is handled in normalise() rather than by a regex.
 
 # Alef and other letters have several Unicode spellings that Egyptians use
 # interchangeably. Folding them is standard Arabic NLP practice.
@@ -55,7 +81,7 @@ FOLD = str.maketrans({
 def normalise(text: str, *, keep_emoji: bool = True) -> str:
     """Clean one tweet. Returns "" if nothing usable survives."""
     text = unicodedata.normalize("NFKC", text)
-    text = ZERO_WIDTH_RE.sub("", text)
+    text = INVISIBLE_RE.sub("", text)
     text = URL_RE.sub(" ", text)
     text = EMAIL_RE.sub(" ", text)
     text = MENTION_RE.sub(" ", text)
@@ -67,6 +93,11 @@ def normalise(text: str, *, keep_emoji: bool = True) -> str:
     text = LONG_DIGITS_RE.sub(" ", text)
     if not keep_emoji:
         text = "".join(c for c in text if unicodedata.category(c) != "So")
+    # Drop remaining combining marks (Mn/Me) and format characters (Cf).
+    # Tashkeel is already gone; what is left is mojibake diacritics, enclosing
+    # keycaps and the like. Done by Unicode category rather than by listing
+    # code points, so new noise does not need a new regex.
+    text = "".join(c for c in text if unicodedata.category(c) not in ("Mn", "Me", "Cf", "Cs", "Co"))
     text = REPEAT_RE.sub(r"\1\1", text)
     text = WS_RE.sub(" ", text).strip()
     return text

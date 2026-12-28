@@ -36,6 +36,7 @@ import json
 import random
 import re
 import sys
+import unicodedata
 import time
 from array import array
 from pathlib import Path
@@ -69,8 +70,15 @@ def main():
     ap.add_argument("--out", type=Path, default=Path("data"))
     ap.add_argument("--limit", type=int, default=0, help="stop after N raw tweets (for a quick run)")
     ap.add_argument("--val-frac", type=float, default=0.01)
-    ap.add_argument("--min-char-count", type=int, default=200,
-                    help="drop characters appearing fewer than this many times in the whole corpus")
+    ap.add_argument("--vocab-size", type=int, default=192,
+                    help="total vocabulary size, including the 2 special tokens. Fixed by "
+                         "design so it does not drift with corpus size.")
+    ap.add_argument("--max-emoji", type=int, default=48,
+                    help="how many of those slots may go to emoji/symbols")
+    ap.add_argument("--tokenizer", type=Path, default=None,
+                    help="reuse an existing tokenizer.json instead of fitting a new one. "
+                         "Required for data-ladder rungs: bpc is only comparable across runs "
+                         "that share a vocabulary.")
     ap.add_argument("--sample-lines", type=int, default=200_000,
                     help="lines written to data/sample/ for committing to git")
     ap.add_argument("--min-arabic-ratio", type=float, default=0.8)
@@ -142,19 +150,48 @@ def main():
         raise SystemExit("nothing survived filtering -- loosen the thresholds")
 
     # --- vocabulary --------------------------------------------------------
-    print("building vocabulary ...")
-    from collections import Counter
-    counts: Counter = Counter()
-    with open(out_path, encoding="utf-8") as f:
-        for line in f:
-            counts.update(line.rstrip("\n"))
-    chars = sorted(ch for ch, n in counts.items() if n >= args.min_char_count)
-    tokenizer = CharTokenizer(chars)
+    if args.tokenizer:
+        tokenizer = CharTokenizer.load(args.tokenizer)
+        print(f"reusing vocabulary from {args.tokenizer} ({tokenizer.vocab_size} tokens)")
+    else:
+        print("building vocabulary ...")
+        from collections import Counter
+        counts: Counter = Counter()
+        with open(out_path, encoding="utf-8") as f:
+            for line in f:
+                counts.update(line.rstrip("\n"))
+        total_chars = sum(counts.values())
+
+        # Take the top N characters by frequency, with a separate budget for
+        # emoji. The size is fixed by design rather than derived from a
+        # threshold.
+        #
+        # An absolute min-count does not work: 200 occurrences is a common
+        # character in a 10M-char slice and pure noise in a 260M-char one.
+        # Measured, the same threshold gave 207 tokens on 400k tweets and 652
+        # on 11M. A coverage target does not work either, for the same reason
+        # in reverse -- a larger corpus has a longer tail of foreign scripts,
+        # so reaching 99.95% costs more slots: 387 at 400k, 595 at 2M.
+        #
+        # This matters beyond tidiness. Bits-per-character is only comparable
+        # between runs that share a vocabulary, so a drifting vocab would make
+        # the data ladder -- the experiment this repo exists for -- measure
+        # nothing. Rungs should additionally pass --tokenizer to reuse one file.
+        ranked = counts.most_common()
+        is_emoji = lambda c: unicodedata.category(c) in ("So", "Sk")
+        emoji = [ch for ch, _ in ranked if is_emoji(ch)][:args.max_emoji]
+        budget = args.vocab_size - 2 - len(emoji)        # 2 specials: <pad>, <eot>
+        if budget < 1:
+            raise SystemExit("--vocab-size leaves no room for text after --max-emoji")
+        rest = [ch for ch, _ in ranked if not is_emoji(ch)][:budget]
+        chars = sorted(set(emoji + rest))
+        tokenizer = CharTokenizer(chars)
+        kept_counts = sum(counts[ch] for ch in chars)
+        print(f"  {len(counts):,} distinct chars seen -> vocab {tokenizer.vocab_size} "
+              f"({len(emoji)} emoji, {len(rest)} text) "
+              f"covering {kept_counts / total_chars:.4%} of text")
+
     tokenizer.save(processed / "tokenizer.json")
-    total_chars = sum(counts.values())
-    covered = sum(n for ch, n in counts.items() if n >= args.min_char_count)
-    print(f"  {len(counts):,} distinct chars seen -> vocab {tokenizer.vocab_size} "
-          f"(covers {covered / total_chars:.4%} of text)")
 
     # --- tokenise ----------------------------------------------------------
     # One uint16 per character. uint16 caps the vocabulary at 65,535, which is
@@ -215,7 +252,9 @@ def main():
         "stats": stats,
         "filters": {
             "min_arabic_ratio": args.min_arabic_ratio,
-            "min_char_count": args.min_char_count,
+            "vocab_size": args.vocab_size,
+            "max_emoji": args.max_emoji,
+            "reused_tokenizer": str(args.tokenizer) if args.tokenizer else None,
             "emoji": not args.no_emoji,
             "val_frac": args.val_frac,
             "seed": args.seed,
