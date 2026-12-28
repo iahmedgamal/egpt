@@ -38,6 +38,10 @@ DEFAULTS = dict(
     sample_interval=500, sample_tokens=160,
     # runtime
     device="auto", dtype="auto", compile=False, seed=1337,
+    # checkpointing. On a rented or spot GPU the box can disappear mid-run, so
+    # the last state is saved on a fixed interval regardless of val loss --
+    # ckpt.pt holds the best model, last.pt holds where to resume from.
+    save_interval=1000,
 )
 
 
@@ -131,6 +135,8 @@ def estimate_loss(model, splits, cfg, device, ctx):
 def main():
     ap = argparse.ArgumentParser(description="Train EGPT.")
     ap.add_argument("--config", type=Path, default=None)
+    ap.add_argument("--resume", action="store_true",
+                    help="continue from out_dir/last.pt instead of starting over")
     args, extra = ap.parse_known_args()
 
     cfg = dict(DEFAULTS)
@@ -188,10 +194,36 @@ def main():
     log_path = out_dir / "log.jsonl"
 
     best_val = float("inf")
+    start_step = 0
+
+    last_path = out_dir / "last.pt"
+    if args.resume:
+        if not last_path.exists():
+            raise SystemExit(f"--resume given but {last_path} does not exist")
+        state = torch.load(last_path, map_location=device, weights_only=False)
+        (model._orig_mod if hasattr(model, "_orig_mod") else model).load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        start_step = state["step"] + 1
+        best_val = state.get("best_val", float("inf"))
+        # The optimiser state matters as much as the weights: AdamW's moment
+        # estimates take hundreds of steps to warm back up, so resuming from
+        # weights alone throws away real progress.
+        print(f"resumed from step {state['step']} (best val {best_val:.4f})")
+
+    def save(path: Path, step: int, val_loss: float | None) -> None:
+        torch.save({
+            "model": (model._orig_mod if hasattr(model, "_orig_mod") else model).state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "model_config": model_cfg.__dict__,
+            "config": cfg, "step": step,
+            "val_loss": val_loss if val_loss is not None else best_val,
+            "best_val": best_val,
+        }, path)
+
     x, y = get_batch(splits["train"], cfg, device)
     t_last = time.time()
 
-    for step in range(cfg["max_iters"] + 1):
+    for step in range(start_step, cfg["max_iters"] + 1):
         lr = lr_at(step, cfg)
         for group in optimizer.param_groups:
             group["lr"] = lr
@@ -208,11 +240,12 @@ def main():
                 f.write(json.dumps({"step": step, "lr": lr, "bpc": bpc, **losses}) + "\n")
             if losses["val"] < best_val and step > 0:
                 best_val = losses["val"]
-                torch.save({
-                    "model": (model._orig_mod if hasattr(model, "_orig_mod") else model).state_dict(),
-                    "model_config": model_cfg.__dict__,
-                    "config": cfg, "step": step, "val_loss": best_val,
-                }, out_dir / "ckpt.pt")
+                save(out_dir / "ckpt.pt", step, best_val)
+
+        # Resume point, saved on a clock rather than on improvement: a run that
+        # has stopped improving still must not restart from zero.
+        if cfg["save_interval"] and step % cfg["save_interval"] == 0 and step > start_step:
+            save(last_path, step, None)
 
         if cfg["sample_interval"] and step % cfg["sample_interval"] == 0 and step > 0:
             prompt = torch.full((1, 1), tokenizer.eot_id, dtype=torch.long, device=device)
@@ -248,6 +281,7 @@ def main():
                   f"| {per_step * 1000:.0f} ms/step | {tokens_per_step / per_step / 1000:.0f}k tok/s "
                   f"| eta {eta / 60:.0f}m")
 
+    save(last_path, cfg["max_iters"], None)
     print(f"\nbest val loss {best_val:.4f} ({best_val / math.log(2):.3f} bpc) -> {out_dir / 'ckpt.pt'}")
 
 
