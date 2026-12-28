@@ -5,15 +5,17 @@ import { Feed, type Turn } from "./components/Post";
 import { Composer } from "./components/Composer";
 import { Limits } from "./components/Limits";
 import {
-  fetchModel,
+  fetchModels,
   fetchPresets,
   streamGeneration,
   type GenerateSettings,
 } from "./lib/api";
 
 export default function App() {
-  const model = useQuery({ queryKey: ["model"], queryFn: fetchModel });
+  const registry = useQuery({ queryKey: ["models"], queryFn: fetchModels });
   const presets = useQuery({ queryKey: ["presets"], queryFn: fetchPresets });
+
+  const models = registry.data?.models ?? [];
 
   const [input, setInput] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -23,7 +25,14 @@ export default function App() {
     temperature: 0.8,
     top_k: 40,
     max_tokens: 200,
+    model: "",
   });
+
+  // The server decides the default; the UI adopts it once, then the person
+  // owns the choice. Picking a name here instead would hardcode a guess about
+  // which checkpoints a deployment serves.
+  const chosen = settings.model || registry.data?.default || "";
+  const model = models.find((m) => m.name === chosen);
 
   const abortRef = useRef<AbortController | null>(null);
   const nextId = useRef(1);
@@ -45,7 +54,7 @@ export default function App() {
     try {
       const done = await streamGeneration(
         prompt,
-        settings,
+        { ...settings, model: chosen },
         (c) => update((turn) => ({ ...turn, completion: turn.completion + c })),
         controller.signal,
       );
@@ -63,14 +72,14 @@ export default function App() {
       setStreaming(false);
       abortRef.current = null;
     }
-  }, [input, settings]);
+  }, [input, settings, chosen]);
 
   const stop = useCallback(() => abortRef.current?.abort(), []);
-  const unavailable = model.isError;
+  const unavailable = registry.isError;
 
   return (
     <div className="flex h-full flex-col">
-      <Nav model={model.data} onExplain={() => setLimits(true)} />
+      <Nav model={model} onExplain={() => setLimits(true)} />
 
       <main className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-2xl px-4 pt-4">
@@ -80,7 +89,7 @@ export default function App() {
             <Feed
               turns={turns}
               streaming={streaming}
-              model={model.data}
+              model={model}
               onExplain={() => setLimits(true)}
             />
           )}
@@ -93,9 +102,10 @@ export default function App() {
         onSubmit={generate}
         onStop={stop}
         streaming={streaming}
-        settings={settings}
+        settings={{ ...settings, model: chosen }}
         onSettings={setSettings}
         presets={presets.data ?? []}
+        models={models}
         disabled={unavailable}
       />
 

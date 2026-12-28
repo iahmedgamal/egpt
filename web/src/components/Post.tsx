@@ -138,9 +138,12 @@ function Empty({
       </p>
 
       <p dir="ltr" className="mt-4 max-w-[58ch] text-[15px] leading-[1.55] text-label-2">
-        It writes one character at a time, the way it was trained — on 4.5
-        million Egyptian tweets and nothing else. It does not answer questions.
-        Give it a few words and it keeps going.
+        {model && model.chars_per_token > 1
+          ? `It writes a few characters at a time, in ${model.vocab_size.toLocaleString()} learned pieces of Egyptian`
+          : "It writes one character at a time"}
+        , the way it was trained — on 4.5 million Egyptian tweets and nothing
+        else. It does not answer questions. Give it a few words and it keeps
+        going.
       </p>
 
       <button
@@ -158,8 +161,22 @@ function Empty({
       {model && (
         <dl dir="ltr" className="tabular sq-md mt-5 divide-y divide-hairline overflow-hidden bg-surface">
           <Row k="Parameters" v={compact(model.params)} />
-          <Row k="Vocabulary" v={`${model.vocab_size} characters`} />
-          <Row k="Context" v={`${model.block_size} characters`} />
+          <Row
+            k="Vocabulary"
+            v={
+              model.chars_per_token > 1
+                ? `${model.vocab_size.toLocaleString()} tokens`
+                : `${model.vocab_size} characters`
+            }
+          />
+          <Row
+            k="Context"
+            v={
+              model.chars_per_token > 1
+                ? `${model.block_size} tokens ≈ ${model.context_characters} characters`
+                : `${model.block_size} characters`
+            }
+          />
           <Row k="Bits per character" v={model.bpc.toFixed(3)} />
         </dl>
       )}

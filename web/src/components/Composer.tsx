@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { GenerateSettings, Preset } from "../lib/api";
+import type { GenerateSettings, ModelInfo, Preset } from "../lib/api";
+import { ModelPicker } from "./ModelPicker";
 
 /**
  * The composer, shaped like an iOS message bar: a growing field with the send
@@ -18,6 +19,7 @@ export function Composer({
   settings,
   onSettings,
   presets,
+  models,
   disabled,
 }: {
   value: string;
@@ -28,10 +30,16 @@ export function Composer({
   settings: GenerateSettings;
   onSettings: (s: GenerateSettings) => void;
   presets: Preset[];
+  models: ModelInfo[];
   disabled?: boolean;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const [open, setOpen] = useState(false);
+
+  // The top-k ceiling is the vocabulary: 192 is the whole alphabet for the
+  // character model and a hard floor for BPE, where there are 8,192 to choose
+  // from. A fixed 192 would silently cap the BPE model at 2% of its options.
+  const vocab = models.find((m) => m.name === settings.model)?.vocab_size ?? 192;
 
   // Grow with the text, up to a ceiling, the way a message field does.
   useEffect(() => {
@@ -48,6 +56,13 @@ export function Composer({
   return (
     <div className="sticky bottom-0 border-t border-hairline bg-ink/80 backdrop-blur-2xl">
       <div className="mx-auto max-w-2xl px-4 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))]">
+        <ModelPicker
+          models={models}
+          selected={settings.model}
+          onSelect={(model) => onSettings({ ...settings, model })}
+          disabled={disabled || streaming}
+        />
+
         {presets.length > 0 && !value && (
           <div className="rail -mx-4 mb-2.5 flex gap-2 overflow-x-auto px-4">
             {presets.map((p) => (
@@ -147,9 +162,9 @@ export function Composer({
             />
             <Slider
               label="Top-k"
-              hint={settings.top_k === 0 ? "every character" : "likeliest only"}
+              hint={settings.top_k === 0 ? "every token" : "likeliest only"}
               min={0}
-              max={192}
+              max={vocab}
               step={1}
               value={settings.top_k}
               format={(v) => (v === 0 ? "off" : String(v))}

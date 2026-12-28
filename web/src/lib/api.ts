@@ -1,4 +1,8 @@
 export type ModelInfo = {
+  /** Registry key, e.g. "char" or "bpe". Sent back with every generate call. */
+  name: string;
+  label: string;
+  blurb: string;
   params: number;
   params_non_embedding: number;
   vocab_size: number;
@@ -9,9 +13,15 @@ export type ModelInfo = {
   step: number;
   val_loss: number;
   bpc: number;
+  /** Characters one token carries. 1.0 for the character model, ~3.16 for BPE. */
+  chars_per_token: number;
+  /** block_size x chars_per_token: how much Egyptian the context actually holds. */
+  context_characters: number;
   device: string;
   checkpoint: string;
 };
+
+export type ModelList = { default: string; models: ModelInfo[] };
 
 export type Preset = { label: string; prompt: string };
 
@@ -19,14 +29,20 @@ export type GenerateSettings = {
   temperature: number;
   top_k: number;
   max_tokens: number;
+  /** Which model answers. The server 404s on an unknown name rather than
+      falling back, so a comparison can never be made against the wrong one. */
+  model: string;
 };
 
 export type DoneInfo = {
   chars: number;
+  /** Tokens emitted. Equals chars for the character model; ~1/3 of it for BPE. */
+  tokens: number;
   seconds: number;
   chars_per_second: number | null;
   /** False when the model hit the token cap instead of ending by itself. */
   finished: boolean;
+  model: string;
 };
 
 export type SSEEvent = { event: string; data: string };
@@ -66,6 +82,7 @@ async function getJSON<T>(path: string): Promise<T> {
 }
 
 export const fetchModel = () => getJSON<ModelInfo>("/api/model");
+export const fetchModels = () => getJSON<ModelList>("/api/models");
 export const fetchPresets = () => getJSON<Preset[]>("/api/presets");
 
 /**
