@@ -45,6 +45,10 @@ from .tokenizer import CharTokenizer
 
 DATA_LINE_RE = re.compile(r'^\s*"data":\s*(".*")\s*,?\s*$')
 
+# Only used to turn the read counter into a percentage and an ETA. Measured
+# with `grep -c '"data":'` on the full dump; harmless if it drifts.
+TOTAL_ESTIMATE = 10_988_458
+
 
 def iter_tweets(path: Path):
     """Yield raw tweet strings from the dump, using constant memory."""
@@ -100,6 +104,18 @@ def main():
                 stats["raw"] -= 1
                 break
 
+            # At loop scope, not inside the keep branch below: a tweet is kept
+            # only ~46% of the time, so a counter checked after `continue`
+            # statements fires on barely half the milestones it should.
+            if stats["raw"] % 500_000 == 0:
+                elapsed = time.time() - t0
+                pct = stats["raw"] / TOTAL_ESTIMATE
+                eta = elapsed / pct - elapsed if pct > 0 else 0
+                print(f"  {stats['raw']:>11,} read ({pct:5.1%})  "
+                      f"{stats['kept']:>10,} kept  "
+                      f"{stats['raw'] / elapsed / 1000:.0f}k/s  "
+                      f"eta {eta / 60:.1f}m", flush=True)
+
             text = normalise(raw, keep_emoji=not args.no_emoji)
             if not text:
                 stats["empty_after_clean"] += 1
@@ -116,10 +132,6 @@ def main():
 
             out.write(text + "\n")
             stats["kept"] += 1
-
-            if stats["raw"] % 1_000_000 == 0:
-                print(f"  {stats['raw']:>10,} read  {stats['kept']:>10,} kept"
-                      f"  ({time.time() - t0:.0f}s)")
 
     del seen
     print(f"cleaned in {time.time() - t0:.0f}s")
