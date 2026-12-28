@@ -341,6 +341,32 @@ class EGPT(nn.Module):
         return opt, (sum(p.numel() for p in decay), sum(p.numel() for p in no_decay))
 
     @torch.no_grad()
+    def generate_stream(self, idx, max_new_tokens: int, temperature: float = 1.0,
+                        top_k: int | None = None, stop_token: int | None = None):
+        """generate(), but yielding each token id as it is produced.
+
+        Same sampling, one token at a time, so a caller can print or send it
+        immediately instead of waiting for the whole post. The interactive chat
+        uses this, and so will the HTTP server's SSE endpoint -- streaming is
+        what makes a slow model feel responsive.
+        """
+        self.eval()
+        for _ in range(max_new_tokens):
+            idx_cond = idx if idx.size(1) <= self.config.block_size else idx[:, -self.config.block_size:]
+            logits, _ = self(idx_cond)
+            logits = logits[:, -1, :] / max(temperature, 1e-8)
+            if top_k is not None:
+                k = min(top_k, logits.size(-1))
+                threshold = torch.topk(logits, k)[0][..., -1, None]
+                logits = logits.masked_fill(logits < threshold, float("-inf"))
+            next_id = torch.multinomial(F.softmax(logits, dim=-1), num_samples=1)
+            idx = torch.cat((idx, next_id), dim=1)
+            token = int(next_id[0, 0])
+            if stop_token is not None and token == stop_token:
+                return
+            yield token
+
+    @torch.no_grad()
     def generate(self, idx, max_new_tokens: int, temperature: float = 1.0,
                  top_k: int | None = None, stop_token: int | None = None):
         """Sample tokens one at a time, feeding each back in.
