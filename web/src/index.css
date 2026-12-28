@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+/* Lapis and gold on Nile-dark. The palette Egypt actually used -- the
+   funerary mask is lapis lazuli and gold -- rather than a tinted near-black
+   with one bright accent. Gold appears in exactly two places: the live cursor
+   and the rule under the header. */
+@theme {
+  --color-nile-900: #081419;
+  --color-nile-800: #0b1c22;
+  --color-nile-700: #102a32;
+  --color-nile-600: #16373f;
+  --color-line: #1d4149;
+  --color-lapis: #7fb2c0;
+  --color-lapis-dim: #4d7f8c;
+  --color-gold: #c9a227;
+  --color-paper: #ece7da;
+  --color-paper-dim: #9aa9a5;
+
+  --font-arabic: "Amiri", "Noto Naskh Arabic", serif;
+  --font-ui: "Instrument Sans", system-ui, sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-nile-800);
+  color: var(--color-paper);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Digits that tick during generation must not shift the layout around them. */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The block cursor that trails the characters as they arrive. It is the one
+   piece of unprompted motion in the interface, and it stops when generation
+   stops, so it always means "working". */
+.cursor {
+  display: inline-block;
+  width: 0.46em;
+  height: 1.05em;
+  margin-inline-start: 0.06em;
+  background: var(--color-gold);
+  vertical-align: -0.16em;
+  animation: blink 1.05s steps(2, start) infinite;
+}
+
+@keyframes blink {
+  to {
+    opacity: 0.15;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cursor {
+    animation: none;
+    opacity: 0.75;
+  }
+}
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 1px;
+  background: var(--color-line);
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--color-lapis);
+  border: none;
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--color-lapis);
+  border: none;
+}
+
+input[type="range"]:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--color-gold);
+  outline-offset: 2px;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--color-gold);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--color-gold);
+  color: var(--color-nile-900);
+}

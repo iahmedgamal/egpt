@@ -38,3 +38,8 @@ dist/
 # Kaggle export staging — 112 MB of tweet text with unestablished
 # redistribution rights. Never commit.
 kaggle/
+
+# web build output and tsc caches
+web/dist/
+web/node_modules/
+*.tsbuildinfo

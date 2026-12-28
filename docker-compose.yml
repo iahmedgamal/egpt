@@ -1,0 +1,16 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    volumes:
+      # The trained model. Point this at whichever run you want to serve.
+      - ./model/out/smoke:/app/checkpoints:ro
+      - ./model/data/processed/tokenizer.json:/app/checkpoints/tokenizer.json:ro
+    restart: unless-stopped
+
+  frontend:
+    build: ./web
+    depends_on:
+      - backend
+    restart: unless-stopped

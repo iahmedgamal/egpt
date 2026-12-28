@@ -1,0 +1,9 @@
+firebaseData.json
+kaggle/
+model/data/raw/
+model/data/processed/
+model/out/
+model/.venv/
+**/node_modules
+**/dist
+.git
