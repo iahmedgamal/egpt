@@ -29,6 +29,36 @@ export type DoneInfo = {
   finished: boolean;
 };
 
+export type SSEEvent = { event: string; data: string };
+
+/**
+ * Split a buffer of Server-Sent Events into complete events, returning the
+ * trailing partial event so the caller can keep it for the next chunk.
+ *
+ * Separators are matched as /\r?\n/ because the wire format is CRLF. An
+ * earlier version split on "\n\n" and silently parsed nothing at all: the
+ * bytes are "\r\n\r\n", which contains no "\n\n" substring, so every event
+ * accumulated in the buffer forever. Generation worked, the screen stayed
+ * empty, and a curl test that grepped the raw text passed because it never ran
+ * this code. Hence the tests in api.test.ts.
+ */
+export function parseSSE(buffer: string): { events: SSEEvent[]; rest: string } {
+  const blocks = buffer.split(/\r?\n\r?\n/);
+  const rest = blocks.pop() ?? "";
+  const events: SSEEvent[] = [];
+
+  for (const block of blocks) {
+    let event = "message";
+    let data = "";
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) data += line.slice(5).trim();
+    }
+    if (data) events.push({ event, data });
+  }
+  return { events, rest };
+}
+
 async function getJSON<T>(path: string): Promise<T> {
   const res = await fetch(path);
   if (!res.ok) throw new Error(`${path} returned ${res.status}`);
@@ -43,7 +73,8 @@ export const fetchPresets = () => getJSON<Preset[]>("/api/presets");
  *
  * Uses fetch + a manual SSE parse rather than EventSource, because EventSource
  * cannot issue a POST and the sampling settings belong in a body, not a query
- * string. The parser keeps a buffer because a chunk can split an event in half.
+ * string. The buffer is kept across reads because a network chunk can split an
+ * event in half -- see parseSSE.
  */
 export async function streamGeneration(
   prompt: string,
@@ -73,17 +104,10 @@ export async function streamGeneration(
     if (streamDone) break;
     buffer += decoder.decode(value, { stream: true });
 
-    const blocks = buffer.split("\n\n");
-    buffer = blocks.pop() ?? "";
+    const { events, rest } = parseSSE(buffer);
+    buffer = rest;
 
-    for (const block of blocks) {
-      let event = "message";
-      let data = "";
-      for (const line of block.split("\n")) {
-        if (line.startsWith("event:")) event = line.slice(6).trim();
-        else if (line.startsWith("data:")) data += line.slice(5).trim();
-      }
-      if (!data) continue;
+    for (const { event, data } of events) {
       if (event === "char") onChar((JSON.parse(data) as { c: string }).c);
       else if (event === "done") done = JSON.parse(data) as DoneInfo;
     }
