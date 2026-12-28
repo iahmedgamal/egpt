@@ -17,7 +17,21 @@ cd "$(dirname "$0")/.."
 HOST="${1:-}"
 shift || true
 if [ -z "$HOST" ]; then
-  echo "usage: $0 user@host [extra ssh args, e.g. -p 40022]"
+  cat <<'USAGE'
+usage: upload-to-gpu.sh user@host [extra ssh args, e.g. -p 40022]
+
+  EGPT_REMOTE_DIR=/workspace/EGPT/model ./scripts/upload-to-gpu.sh root@1.2.3.4 -p 40022
+
+On RunPod, use the "SSH over exposed TCP" command from the Connect tab, not the
+plain "SSH" one -- the latter is proxied and silently supports no file transfer
+at all. If the pod offers only the proxied option it has no public IP, and you
+want runpodctl instead:
+
+  cd data/processed && runpodctl send train.bin val.bin tokenizer.json meta.json
+
+Put the remote directory under /workspace, the persistent volume, so a container
+restart does not discard the upload.
+USAGE
   exit 1
 fi
 
