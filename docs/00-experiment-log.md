@@ -94,3 +94,99 @@ from 2.0223 to 1.9985. Removing noise helped; it did not merely cost coverage.
 
 **Lesson, recorded because it generalises:** audit the sample you are about to publish, not just
 the corpus you are about to train on. The two have different failure modes.
+
+---
+
+## Run 002 — `micro.json` on a rented RTX 4090
+
+**2026-12-28. 25.8M params, 983M tokens, 33 minutes, $0.99.**
+
+The first real training run. Everything before this was a smoke test.
+
+| | |
+|---|---|
+| hardware | 1× RTX 4090, 24 GB, Runpod Secure Cloud, `EUR-IS-2` (Iceland) |
+| image | `runpod/pytorch:3.1.1-cu1320-torch2150-ubuntu2404`, torch 2.15.0+cu132 |
+| config | 8 layers / 8 heads / 512 embd / block 256, batch 128, bf16, `torch.compile` |
+| params | 25,895,424 (25,698,816 non-embedding) |
+| data | 262,248,569 train tokens, 2,644,987 val, vocab 192 |
+| schedule | 30,000 steps × 32,768 tokens = 983M tokens, 3.75 epochs |
+| throughput | 535k tokens/s, 61 ms/step, GPU 98%, 414 W, 6.8 GB of 24 GB used |
+| wall clock | 33 minutes |
+| cost | $0.99 at $0.89/hr, including setup and eval |
+
+**Result: val loss 5.4348 → 1.3792, i.e. 7.841 → 1.990 bits per character.**
+
+| step | val | bpc |
+|---|---|---|
+| 0 | 5.4348 | 7.841 |
+| 6,000 | 1.5228 | 2.197 |
+| 12,000 | 1.4630 | 2.111 |
+| 18,000 | 1.4261 | 2.057 |
+| 24,000 | 1.3962 | 2.014 |
+| 30,000 | **1.3792** | **1.990** |
+
+Monotonic, no overfitting: final train 1.3556 against val 1.3792, a stable gap at 3.75 epochs.
+The curve was still falling at the end, so this run is compute-limited, not data-limited —
+the obvious next experiment is more steps on the same data.
+
+Projected 1.6–1.9 bpc beforehand and got 1.990. The estimate was optimistic; a character model
+on unfiltered tweet text has a floor set by how genuinely unpredictable tweets are.
+
+### Quality: the stop-token defect is fixed
+
+300 samples at temperature 0.8, top-k 40, compared against 600,000 real tweets decoded back out
+of `train.bin` (the token file *is* the corpus, so no separate text upload is needed — worth
+remembering).
+
+| metric | smoke (run 001) | micro | real tweets |
+|---|---|---|---|
+| `terminated` | 0.645 | **0.9967** | 0.9967 |
+| `fully_arabic` | 1.000 | 0.9933 | 0.9833 |
+| `emoji_rate` | — | 0.0162 | 0.0163 |
+| `looping` | 0.000 | 0.0200 | 0.0033 |
+| `distinct_1` | 0.534 | 0.4647 | 0.6165 |
+| `copied_5grams` | 0.000 | **0.0584** | 0.0000 |
+| `invisible_chars` | 0 | 0 | — |
+
+Run 001's worst failure — 35% of generations never emitting `<eot>` and running to the token
+limit — is gone. The model now stops where a tweet stops, matching the corpus to four decimals.
+Emoji rate matches the corpus almost exactly, which was not tuned for.
+
+Samples, unprompted:
+
+```
+جمعه مباركه ♥ اللهم بلغنا رمضان لا فاقدين ولا مفقودين ♥♥
+مش كدا يحبيبي، انت بتخوفني منك ليه؟ 😂
+هي المشاكل والكابه توجع راسي عادي طبيعي
+```
+
+Grammatical, idiomatic Masri, correct agreement, not MSA.
+
+### Two negative results, recorded
+
+**`copied_5grams` rose from 0.000 to 0.0584.** 5.8% of generated 5-grams appear verbatim in the
+corpus. Some floor is unavoidable — `كل سنه وانتي طيبه` is a fixed phrase, not plagiarism — but
+this is a memorisation signal and it was zero before. 25.8M params over 262M tokens for 3.75
+epochs is enough capacity to start storing text. The metric is a **lower bound**: it samples
+600k of 4.5M tweets, so true overlap is higher. Anyone extending this should watch it, and the
+next run should report it at 1, 2 and 4 epochs to find where recall begins.
+
+**`distinct_1` fell from 0.534 to 0.4647, against 0.6165 for real tweets.** The model uses a
+narrower character distribution than its own training data. Partly a sampling artefact of
+temperature 0.8 with top-k 40; not yet separated from a genuine property of the model. Re-run
+at temperature 1.0 with no top-k before concluding anything.
+
+### Operational notes
+
+- `rsync -a` implies `-o -g`. A Runpod container refuses `chown` on `/workspace`, so rsync
+  exits 23 — a partial-transfer error — with every byte delivered. Under `set -e` that aborted
+  the upload script *after* the code and *before* the 500 MB of tokens. Use
+  `-rlptz --no-owner --no-group`.
+- GPU memory peaked at 6.8 GB of 24 GB. This config wastes two thirds of the card; `small.json`
+  (85M params) would fit the same box at the same price.
+- `stopAt` on the pod is worth setting on any unattended run. It caps the loss if the operator
+  walks away from a per-second meter.
+
+**Next:** more steps before more parameters, since the loss was still falling. And the gold
+evaluation set, which still blocks every claim about quality that is not mechanical.
