@@ -18,9 +18,12 @@ HOST="${1:-}"
 shift || true
 if [ -z "$HOST" ]; then
   cat <<'USAGE'
-usage: upload-to-gpu.sh user@host [extra ssh args, e.g. -p 40022]
+usage: upload-to-gpu.sh user@host [extra ssh args, e.g. -p 40022 -i ~/.ssh/key]
 
   EGPT_REMOTE_DIR=/workspace/EGPT/model ./scripts/upload-to-gpu.sh root@1.2.3.4 -p 40022
+
+Everything after user@host is passed to ssh, so -i picks a specific key. Use one
+without a passphrase, or rsync prompts for it on every invocation.
 
 On RunPod, use the "SSH over exposed TCP" command from the Connect tab, not the
 plain "SSH" one -- the latter is proxied and silently supports no file transfer
@@ -45,13 +48,22 @@ done
 echo "sending to $HOST:$REMOTE_DIR"
 ssh "${SSH_ARGS[@]}" "$HOST" "mkdir -p '$REMOTE_DIR/data/processed'"
 
+# -rlptz, not -a: -a implies -o -g (preserve owner and group), and a Runpod
+# container refuses chown on its mounted volume. rsync then reports
+# "Operation not permitted" per file and exits 23 -- a partial-transfer error --
+# even though every byte arrived. Under `set -e` that aborted the script before
+# the data was sent at all. Ownership is irrelevant here: everything runs as
+# root in the container.
+#
 # -z compresses in flight: the token files are 2-byte codes over a 192-character
 # vocabulary, so they compress to roughly 29% of their size.
-rsync -avzP ${SSH_ARGS:+-e "ssh ${SSH_ARGS[*]}"} \
+RSYNC_OPTS=(-rlptzvP --no-owner --no-group)
+
+rsync "${RSYNC_OPTS[@]}" ${SSH_ARGS:+-e "ssh ${SSH_ARGS[*]}"} \
   egpt configs scripts pyproject.toml \
   "$HOST:$REMOTE_DIR/"
 
-rsync -avzP ${SSH_ARGS:+-e "ssh ${SSH_ARGS[*]}"} \
+rsync "${RSYNC_OPTS[@]}" ${SSH_ARGS:+-e "ssh ${SSH_ARGS[*]}"} \
   data/processed/train.bin data/processed/val.bin \
   data/processed/tokenizer.json data/processed/meta.json \
   "$HOST:$REMOTE_DIR/data/processed/"
