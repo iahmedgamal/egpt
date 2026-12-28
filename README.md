@@ -3,7 +3,7 @@
 A micro language model for **Egyptian Arabic**, written from scratch. nanoGPT, but for Masri.
 
 **Model:** https://huggingface.co/shankout/egpt-micro — 25.8M parameters, trained from scratch
-**Live:** https://egpt.shankout.dev *(deploy wired, not yet pointed at the domain)*
+**Try it:** https://egpt.shankout.dev — type an Egyptian prompt, watch it continue, character by character
 
 This is a learning-in-public project. The transformer is hand-written against
 *Attention Is All You Need*, every architectural departure from the paper is
@@ -29,7 +29,7 @@ publish the curve. That curve is the point; the chat app is the demo.
 | `model/` — training, data pipeline, sampling, eval | **works end to end**, trained |
 | `server/` — FastAPI streaming inference | **works**, SSE token streaming |
 | `web/` — React chat app, RTL | **works** |
-| deploy — docker-compose + Coolify | wired, domain not yet pointed |
+| deploy — docker-compose + Coolify | **live** at [egpt.shankout.dev](https://egpt.shankout.dev) |
 
 **Run 002 is done.** 25.8M parameters, 983M tokens, 33 minutes on a rented RTX 4090,
 **$1.14**. Validation loss 1.3792 — **1.990 bits per character**, down from 7.841 at
