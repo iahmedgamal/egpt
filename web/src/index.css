@@ -1,23 +1,42 @@
 @import "tailwindcss";
 
-/* Lapis and gold on Nile-dark. The palette Egypt actually used -- the
-   funerary mask is lapis lazuli and gold -- rather than a tinted near-black
-   with one bright accent. Gold appears in exactly two places: the live cursor
-   and the rule under the header. */
-@theme {
-  --color-nile-900: #081419;
-  --color-nile-800: #0b1c22;
-  --color-nile-700: #102a32;
-  --color-nile-600: #16373f;
-  --color-line: #1d4149;
-  --color-lapis: #7fb2c0;
-  --color-lapis-dim: #4d7f8c;
-  --color-gold: #c9a227;
-  --color-paper: #ece7da;
-  --color-paper-dim: #9aa9a5;
+/* ---------------------------------------------------------------------------
+   Cairo at night, built as an iOS app.
 
-  --font-arabic: "Amiri", "Noto Naskh Arabic", serif;
-  --font-ui: "Instrument Sans", system-ui, sans-serif;
+   The palette is iOS's dark elevation ladder -- true base, then two raised
+   surfaces, then hairline separators -- warmed away from the usual blue-grey.
+   One accent: the amber of a sodium streetlight, which is what Cairo actually
+   looks like after dark. It appears in four places and nowhere else: the live
+   cursor, the send button, the focus ring, and the marker on anything still
+   unfinished.
+
+   The hero of this page is Arabic type at size. Everything else is quiet.
+--------------------------------------------------------------------------- */
+@theme {
+  --color-ink: #0a0a0b;
+  --color-surface: #161618;
+  --color-raised: #1f1f22;
+  --color-hairline: #ffffff17;
+  --color-label: #f5f5f7;
+  --color-label-2: #98989d;
+  --color-label-3: #636366;
+  --color-amber: #ffb340;
+  --color-amber-dim: #8a5f20;
+  --color-red: #ff453a;
+
+  /* SF Arabic on Apple hardware, IBM Plex Sans Arabic everywhere else. A tweet
+     should look like a phone, so this is a UI naskh rather than a book face. */
+  --font-arabic: "SF Arabic", "IBM Plex Sans Arabic", "Noto Sans Arabic", sans-serif;
+  /* The actual iOS typeface, not a lookalike. */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+
+  /* A real spring, not an ease-out pretending. Overshoots ~4% and settles --
+     the curve iOS uses when a sheet lands or a button releases. */
+  --ease-spring: linear(
+    0, 0.006, 0.025, 0.101, 0.539, 0.78, 0.898, 0.954, 0.98, 0.993, 0.999, 1.002,
+    1.004, 1.004, 1.003, 1.002, 1.001, 1
+  );
+  --ease-ios: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 html,
@@ -28,79 +47,102 @@ body,
 
 body {
   margin: 0;
-  background: var(--color-nile-800);
-  color: var(--color-paper);
+  background: var(--color-ink);
+  color: var(--color-label);
   font-family: var(--font-ui);
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  /* Rubber-band scrolling stops at the app, not the browser chrome. */
+  overscroll-behavior-y: none;
 }
 
-/* Digits that tick during generation must not shift the layout around them. */
 .tabular {
   font-variant-numeric: tabular-nums;
 }
 
-/* The block cursor that trails the characters as they arrive. It is the one
-   piece of unprompted motion in the interface, and it stops when generation
-   stops, so it always means "working". */
+/* iOS corner radii are continuous curves, not circular arcs. Browsers cannot
+   do a true squircle, but a slightly larger radius on a larger surface reads
+   closer to one than the same radius everywhere. Radius encodes role here:
+   20px post, 12px control, 10px inset row, pill for chips. */
+.sq-lg { border-radius: 20px; }
+.sq-md { border-radius: 13px; }
+.sq-sm { border-radius: 10px; }
+
+/* The cursor trailing the characters as they arrive. The one piece of motion
+   nobody asked for -- and it stops the instant generation stops, so its
+   presence always means the model is still working. */
 .cursor {
   display: inline-block;
-  width: 0.46em;
+  width: 2px;
   height: 1.05em;
-  margin-inline-start: 0.06em;
-  background: var(--color-gold);
-  vertical-align: -0.16em;
-  animation: blink 1.05s steps(2, start) infinite;
+  margin-inline-start: 2px;
+  border-radius: 1px;
+  background: var(--color-amber);
+  vertical-align: -0.15em;
+  animation: pulse 1s var(--ease-ios) infinite;
 }
 
-@keyframes blink {
-  to {
-    opacity: 0.15;
-  }
+@keyframes pulse {
+  0%, 45% { opacity: 1; }
+  55%, 100% { opacity: 0.12; }
 }
+
+/* The post springs in once, when it is created. Not on scroll, not on hover. */
+@keyframes post-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.965); }
+  to   { opacity: 1; transform: none; }
+}
+
+.post-in {
+  animation: post-in 0.52s var(--ease-spring) both;
+}
+
+/* iOS tap feel: the control yields under the finger and springs back. */
+.tap {
+  transition: transform 0.22s var(--ease-spring), background-color 0.18s ease,
+    opacity 0.18s ease;
+}
+.tap:active:not(:disabled) {
+  transform: scale(0.955);
+}
+
+/* Focus that is visible without being decorative. */
+:where(button, textarea, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-amber);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* The sheet: slides from the bottom edge with the iOS deceleration curve, and
+   the backdrop behind it dims rather than blurs to black. */
+@keyframes sheet-up {
+  from { transform: translateY(100%); }
+  to   { transform: translateY(0); }
+}
+@keyframes backdrop-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+.sheet { animation: sheet-up 0.42s var(--ease-ios) both; }
+.backdrop { animation: backdrop-in 0.3s ease both; }
+
+/* Horizontal chip rail: scrolls, snaps, hides its scrollbar. */
+.rail {
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+}
+.rail::-webkit-scrollbar { display: none; }
+.rail > * { scroll-snap-align: start; }
 
 @media (prefers-reduced-motion: reduce) {
-  .cursor {
-    animation: none;
-    opacity: 0.75;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
   }
-}
-
-input[type="range"] {
-  -webkit-appearance: none;
-  appearance: none;
-  height: 1px;
-  background: var(--color-line);
-  cursor: pointer;
-}
-
-input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  background: var(--color-lapis);
-  border: none;
-}
-
-input[type="range"]::-moz-range-thumb {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  background: var(--color-lapis);
-  border: none;
-}
-
-input[type="range"]:focus-visible::-webkit-slider-thumb {
-  outline: 2px solid var(--color-gold);
-  outline-offset: 2px;
-}
-
-*:focus-visible {
-  outline: 2px solid var(--color-gold);
-  outline-offset: 2px;
-}
-
-::selection {
-  background: var(--color-gold);
-  color: var(--color-nile-900);
+  /* The cursor still has to read as "working", so it stays visible rather than
+     mid-fade. */
+  .cursor { opacity: 1; }
 }

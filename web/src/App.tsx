@@ -1,8 +1,9 @@
 import { useCallback, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Header } from "./components/Header";
-import { Transcript, type Turn } from "./components/Transcript";
+import { Nav } from "./components/Nav";
+import { Feed, type Turn } from "./components/Post";
 import { Composer } from "./components/Composer";
+import { Limits } from "./components/Limits";
 import {
   fetchModel,
   fetchPresets,
@@ -17,6 +18,7 @@ export default function App() {
   const [input, setInput] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [streaming, setStreaming] = useState(false);
+  const [limits, setLimits] = useState(false);
   const [settings, setSettings] = useState<GenerateSettings>({
     temperature: 0.8,
     top_k: 40,
@@ -54,7 +56,7 @@ export default function App() {
           ...turn,
           error:
             (err as Error).message ||
-            "The model did not respond. Check that the server is running.",
+            "The model stopped responding. Check that the server is running.",
         }));
       }
     } finally {
@@ -64,19 +66,23 @@ export default function App() {
   }, [input, settings]);
 
   const stop = useCallback(() => abortRef.current?.abort(), []);
-
   const unavailable = model.isError;
 
   return (
     <div className="flex h-full flex-col">
-      <Header model={model.data} />
+      <Nav model={model.data} onExplain={() => setLimits(true)} />
 
       <main className="flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-3xl px-5">
+        <div className="mx-auto max-w-2xl px-4 pt-4">
           {unavailable ? (
             <ServerDown />
           ) : (
-            <Transcript turns={turns} streaming={streaming} model={model.data} />
+            <Feed
+              turns={turns}
+              streaming={streaming}
+              model={model.data}
+              onExplain={() => setLimits(true)}
+            />
           )}
         </div>
       </main>
@@ -92,20 +98,22 @@ export default function App() {
         presets={presets.data ?? []}
         disabled={unavailable}
       />
+
+      {limits && <Limits onClose={() => setLimits(false)} />}
     </div>
   );
 }
 
-/** Says what broke and how to fix it, in the interface's voice. */
+/** Says what broke and what to do about it, in the interface's voice. */
 function ServerDown() {
   return (
-    <div dir="ltr" className="py-16">
-      <h2 className="text-[19px] font-semibold text-paper">No model is loaded.</h2>
-      <p className="mt-3 max-w-[62ch] text-[14.5px] leading-relaxed text-paper-dim">
+    <div dir="ltr" className="py-10">
+      <h2 className="text-[19px] font-semibold">No model is loaded.</h2>
+      <p className="mt-2.5 max-w-[58ch] text-[15px] leading-[1.55] text-label-2">
         The API is not reachable, or it started without a checkpoint. Train one
         and restart the server:
       </p>
-      <pre className="mt-5 overflow-x-auto rounded-md border border-line bg-nile-900 p-4 text-[13px] leading-relaxed text-lapis">
+      <pre className="sq-md mt-4 overflow-x-auto bg-surface p-4 text-[13px] leading-[1.6] text-label-2">
 {`cd model
 python -m egpt.train --config configs/smoke.json
 cd ..

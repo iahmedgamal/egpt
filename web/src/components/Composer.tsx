@@ -1,12 +1,13 @@
-import { useRef, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { GenerateSettings, Preset } from "../lib/api";
 
 /**
- * Input plus sampling controls.
+ * The composer, shaped like an iOS message bar: a growing field with the send
+ * control inside its trailing edge, pinned above the home indicator.
  *
- * The controls are on the surface rather than behind a settings menu: this is a
- * research toy, and temperature is the most interesting thing you can change
- * about a language model. Hiding it would be hiding the point.
+ * Sampling controls are tucked behind a disclosure rather than shown by
+ * default. The earlier version kept three sliders permanently on screen, which
+ * put the model's knobs at the same visual weight as the thing you came to do.
  */
 export function Composer({
   value,
@@ -27,36 +28,38 @@ export function Composer({
   settings: GenerateSettings;
   onSettings: (s: GenerateSettings) => void;
   presets: Preset[];
-  disabled: boolean;
+  disabled?: boolean;
 }) {
-  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const [open, setOpen] = useState(false);
 
-  function submit(e: FormEvent) {
-    e.preventDefault();
+  // Grow with the text, up to a ceiling, the way a message field does.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+  }, [value]);
+
+  const send = () => {
     if (!streaming && !disabled) onSubmit();
-  }
-
-  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      if (!streaming && !disabled) onSubmit();
-    }
-  }
+  };
 
   return (
-    <div className="border-t border-line bg-nile-900/70 backdrop-blur">
-      <div className="mx-auto max-w-3xl px-5 py-4">
-        {presets.length > 0 && !streaming && (
-          <div dir="rtl" className="mb-3 flex flex-wrap gap-2">
+    <div className="sticky bottom-0 border-t border-hairline bg-ink/80 backdrop-blur-2xl">
+      <div className="mx-auto max-w-2xl px-4 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))]">
+        {presets.length > 0 && !value && (
+          <div className="rail -mx-4 mb-2.5 flex gap-2 overflow-x-auto px-4">
             {presets.map((p) => (
               <button
-                key={p.prompt}
-                type="button"
+                key={p.label}
                 onClick={() => {
                   onChange(p.prompt);
-                  inputRef.current?.focus();
+                  ref.current?.focus();
                 }}
-                className="font-arabic rounded-full border border-line px-3 py-1 text-[17px] text-lapis transition-colors hover:border-lapis-dim hover:text-paper"
+                disabled={disabled}
+                dir="rtl"
+                className="tap font-arabic shrink-0 rounded-full bg-surface px-3.5 py-1.5 text-[16px] text-label disabled:opacity-40"
               >
                 {p.label}
               </button>
@@ -64,76 +67,106 @@ export function Composer({
           </div>
         )}
 
-        <form onSubmit={submit} className="flex items-end gap-3">
+        <div className="sq-md flex items-end gap-2 bg-surface p-1.5 ps-3.5">
           <textarea
-            ref={inputRef}
+            ref={ref}
             dir="rtl"
             rows={1}
             value={value}
-            onChange={(e) => onChange(e.target.value)}
-            onKeyDown={onKeyDown}
-            placeholder="اكتب بالمصري…"
             disabled={disabled}
-            className="font-arabic max-h-40 min-h-[3rem] flex-1 resize-none rounded-md border border-line bg-nile-700 px-4 py-2.5 text-[22px] leading-relaxed text-paper placeholder:text-lapis-dim focus:border-lapis-dim focus:outline-none disabled:opacity-50"
+            onChange={(e) => onChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                send();
+              }
+            }}
+            placeholder="اكتب بالمصري…"
+            className="font-arabic max-h-[132px] flex-1 resize-none bg-transparent py-1.5 text-[19px] leading-[1.5] text-label outline-none placeholder:text-label-3 disabled:opacity-50"
           />
 
           {streaming ? (
             <button
-              type="button"
               onClick={onStop}
-              className="shrink-0 rounded-md border border-gold/60 px-4 py-3 text-[13.5px] font-medium text-gold transition-colors hover:bg-gold/10"
+              aria-label="Stop generating"
+              className="tap grid h-9 w-9 shrink-0 place-items-center rounded-full bg-raised"
             >
-              Stop
+              <span className="h-3 w-3 rounded-[3px] bg-label" />
             </button>
           ) : (
             <button
-              type="submit"
-              disabled={disabled}
-              className="shrink-0 rounded-md bg-lapis px-5 py-3 text-[13.5px] font-semibold text-nile-900 transition-colors hover:bg-paper disabled:cursor-not-allowed disabled:opacity-40"
+              onClick={send}
+              disabled={disabled || !value.trim()}
+              aria-label="Write a post"
+              className="tap grid h-9 w-9 shrink-0 place-items-center rounded-full bg-amber text-ink disabled:bg-raised disabled:text-label-3"
             >
-              Continue
+              <svg viewBox="0 0 16 16" className="h-4 w-4" aria-hidden="true">
+                <path
+                  d="M8 13V3M3.5 7.5 8 3l4.5 4.5"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  fill="none"
+                />
+              </svg>
             </button>
           )}
-        </form>
-
-        <div dir="ltr" className="mt-4 flex flex-wrap items-center gap-x-7 gap-y-3">
-          <Slider
-            label="temperature"
-            hint={
-              settings.temperature < 0.6
-                ? "repetitive"
-                : settings.temperature > 1.1
-                  ? "chaotic"
-                  : "balanced"
-            }
-            min={0.1}
-            max={1.6}
-            step={0.05}
-            value={settings.temperature}
-            format={(v) => v.toFixed(2)}
-            onChange={(temperature) => onSettings({ ...settings, temperature })}
-          />
-          <Slider
-            label="top-k"
-            hint={settings.top_k === 0 ? "all 192 characters" : "most likely only"}
-            min={0}
-            max={192}
-            step={1}
-            value={settings.top_k}
-            format={(v) => (v === 0 ? "off" : String(v))}
-            onChange={(top_k) => onSettings({ ...settings, top_k })}
-          />
-          <Slider
-            label="length"
-            hint="characters"
-            min={40}
-            max={600}
-            step={20}
-            value={settings.max_tokens}
-            format={String}
-            onChange={(max_tokens) => onSettings({ ...settings, max_tokens })}
-          />
         </div>
+
+        <div dir="ltr" className="mt-1.5 flex items-center justify-between">
+          <button
+            onClick={() => setOpen((o) => !o)}
+            aria-expanded={open}
+            className="tap -ms-1 px-1 py-1 text-[13px] text-label-3"
+          >
+            {open ? "Hide controls" : "Controls"}
+          </button>
+          <span className="tabular text-[13px] text-label-3">
+            {settings.max_tokens} characters max
+          </span>
+        </div>
+
+        {open && (
+          <div dir="ltr" className="sq-md mt-1 divide-y divide-hairline overflow-hidden bg-surface">
+            <Slider
+              label="Temperature"
+              hint={
+                settings.temperature < 0.6
+                  ? "predictable"
+                  : settings.temperature > 1
+                    ? "wild"
+                    : "balanced"
+              }
+              min={0.1}
+              max={1.5}
+              step={0.05}
+              value={settings.temperature}
+              format={(v) => v.toFixed(2)}
+              onChange={(temperature) => onSettings({ ...settings, temperature })}
+            />
+            <Slider
+              label="Top-k"
+              hint={settings.top_k === 0 ? "every character" : "likeliest only"}
+              min={0}
+              max={192}
+              step={1}
+              value={settings.top_k}
+              format={(v) => (v === 0 ? "off" : String(v))}
+              onChange={(top_k) => onSettings({ ...settings, top_k })}
+            />
+            <Slider
+              label="Length"
+              hint="characters"
+              min={20}
+              max={400}
+              step={10}
+              value={settings.max_tokens}
+              format={String}
+              onChange={(max_tokens) => onSettings({ ...settings, max_tokens })}
+            />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -159,8 +192,8 @@ function Slider({
   onChange: (v: number) => void;
 }) {
   return (
-    <label className="flex items-center gap-2.5 text-[12.5px]">
-      <span className="text-lapis-dim">{label}</span>
+    <label className="flex items-center gap-3 px-4 py-2.5">
+      <span className="w-[86px] shrink-0 text-[14.5px] text-label">{label}</span>
       <input
         type="range"
         min={min}
@@ -168,11 +201,14 @@ function Slider({
         step={step}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="w-24"
-        aria-label={label}
+        className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-raised accent-amber"
       />
-      <span className="tabular w-10 text-paper">{format(value)}</span>
-      <span className="text-lapis-dim/70">{hint}</span>
+      <span className="tabular w-[62px] shrink-0 text-end text-[13px] text-label-2">
+        {format(value)}
+      </span>
+      <span className="hidden w-[84px] shrink-0 text-[13px] text-label-3 sm:block">
+        {hint}
+      </span>
     </label>
   );
 }
