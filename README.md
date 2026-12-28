@@ -12,6 +12,8 @@ successful ones. If you are learning this too, the code is meant to be read.
 
 ---
 
+Goals, status and what each step costs: **[GOALS.md](GOALS.md)**.
+
 ## The question this repo exists to answer
 
 **How little Egyptian Arabic text can produce output a native speaker calls good?**
