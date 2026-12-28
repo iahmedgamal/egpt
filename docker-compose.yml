@@ -6,19 +6,31 @@ services:
     build:
       context: .
       dockerfile: server/Dockerfile
-      # The checkpoint is fetched from the Hugging Face Hub during the build and
-      # verified against a pinned digest, so the image is self-contained: there
-      # is no volume to populate by hand on a new server. To serve a different
-      # model, change these and rebuild.
+      # Both checkpoints are fetched from the Hugging Face Hub during the build
+      # and verified against pinned digests, so the image is self-contained:
+      # there is no volume to populate by hand on a new server. To serve a
+      # different model, change these and rebuild.
+      #
+      # Re-pin a digest deliberately when publishing a new checkpoint:
+      #   shasum -a 256 model/out/hf/model.pt
+      #
+      # Set MODEL_REPO_BPE to "" to build a single-model image.
       args:
         MODEL_REPO: shankout/egpt-micro
         MODEL_REVISION: main
         MODEL_SHA256: 1543bc8104d860bd930f351bc2687531cc6684275ae5842473e3bdbbb6ed3a23
+        MODEL_REPO_BPE: shankout/egpt-micro-bpe
+        MODEL_REVISION_BPE: main
+        MODEL_SHA256_BPE: 5ecd45b85a12212e8ea2449b8b01165abb8d32c10629d309763c667c50a1446f
     environment:
       # Browsers are served the app from the frontend container, which proxies
       # /api/ internally, so same-origin requests need no CORS exception.
       EGPT_ORIGINS: ${EGPT_ORIGINS:-https://egpt.shankout.dev}
       EGPT_DEVICE: cpu
+      # Which model a first-time visitor gets. The character model is the one
+      # the README and the model card describe, so it leads; BPE is one tap
+      # away in the picker. Changeable without a rebuild.
+      EGPT_DEFAULT_MODEL: ${EGPT_DEFAULT_MODEL:-char}
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health').status==200 else 1)\""]
       interval: 10s
