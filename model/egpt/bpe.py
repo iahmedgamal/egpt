@@ -133,8 +133,26 @@ class BPETokenizer:
 
     def decode(self, ids: list[int]) -> str:
         """Ids back to text. Lossless, because every token carries its own
-        leading space when it had one."""
-        return "".join(self.itos[i] for i in ids if 2 <= i < len(self.itos))
+        leading space when it had one.
+
+        <eot> renders as a newline and <pad> as nothing, exactly as
+        CharTokenizer does. That is not cosmetic: every tool downstream splits
+        generated text on "\n" to find where one post ends and the next
+        begins. Dropping <eot> instead made the sampler look like it never
+        stopped -- 300 eval samples came back as several tweets glued together,
+        and every length-based metric with them.
+        """
+        out: list[str] = []
+        for i in ids:
+            i = int(i)
+            if i == self.pad_id:
+                continue
+            if i == self.eot_id:
+                out.append("\n")
+                continue
+            if 0 <= i < len(self.itos):
+                out.append(self.itos[i])
+        return "".join(out)
 
     def save(self, path: Path) -> None:
         path.write_text(

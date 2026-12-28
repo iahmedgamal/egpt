@@ -21,20 +21,7 @@ import numpy as np
 import torch
 
 from .model import EGPT, GPTConfig
-from .bpe import BPETokenizer
-from .tokenizer import CharTokenizer
-
-
-def load_tokenizer(path):
-    """Either tokenizer, chosen by what the file says it is.
-
-    Experiment 2 trains the same architecture on the same tweets through two
-    different vocabularies, so the training loop has to accept both. The two
-    share an interface: vocab_size, eot_id, encode, decode.
-    """
-    import json
-    kind = json.loads(path.read_text(encoding="utf-8")).get("type", "char")
-    return (BPETokenizer if kind == "bpe" else CharTokenizer).load(path)
+from .tokenizer import CharTokenizer, load_tokenizer
 
 DEFAULTS = dict(
     # data

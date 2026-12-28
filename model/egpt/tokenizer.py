@@ -88,3 +88,22 @@ class CharTokenizer:
         tok.stoi = {ch: i for i, ch in enumerate(tok.itos)}
         tok.pad_id, tok.eot_id = 0, 1
         return tok
+
+
+def load_tokenizer(path):
+    """Load whichever tokenizer the file says it is.
+
+    Experiment 2 trains one architecture through two vocabularies, so every
+    tool that touches a checkpoint has to accept both. They share an interface:
+    vocab_size, pad_id, eot_id, encode, decode. The import is deferred to keep
+    this module free of a dependency it only needs at load time.
+    """
+    import json
+    from pathlib import Path
+
+    path = Path(path)
+    kind = json.loads(path.read_text(encoding="utf-8")).get("type", "char")
+    if kind == "bpe":
+        from .bpe import BPETokenizer
+        return BPETokenizer.load(path)
+    return CharTokenizer.load(path)

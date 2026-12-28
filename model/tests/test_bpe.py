@@ -78,6 +78,21 @@ def test_unknown_characters_are_dropped_like_the_char_tokenizer(tok):
     assert tok.encode("💓") == []
 
 
+def test_eot_decodes_to_a_newline_like_the_char_tokenizer(tok):
+    """Every tool downstream splits generated text on "\n" to find where one
+    post ends. CharTokenizer renders <eot> that way; BPE must too.
+
+    Dropping it instead is silent: generation still works, the model still
+    emits <eot>, and the samples simply run together -- which is exactly what
+    happened, and it took 300 eval samples averaging 208 characters against a
+    corpus mean of 60 to notice.
+    """
+    assert tok.decode([tok.eot_id]) == "\n"
+    ids = tok.encode("حلو", add_eot=True) + tok.encode(" تمام")
+    assert tok.decode(ids).split("\n") == ["حلو", " تمام"]
+    assert tok.decode([tok.pad_id]) == ""
+
+
 def test_special_token_ids_match_the_character_tokenizer(tok):
     """pad=0 and eot=1 in both halves, so a checkpoint's eot_id means the same
     thing whichever tokenizer trained it."""

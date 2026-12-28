@@ -31,7 +31,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "model"))
 
 from egpt.model import EGPT, GPTConfig          # noqa: E402
-from egpt.tokenizer import CharTokenizer        # noqa: E402
+from egpt.tokenizer import load_tokenizer        # noqa: E402
 from egpt.train import pick_device              # noqa: E402
 
 CKPT_PATH = Path(os.environ.get("EGPT_CKPT", REPO_ROOT / "model/out/smoke/ckpt.pt"))
@@ -69,14 +69,27 @@ def load_model() -> None:
     model.load_state_dict(ckpt["model"])
     model.to(device).eval()
 
+    # How many characters one token carries. 1.0 for the character tokenizer;
+    # ~3.16 for the BPE one. prepare_bpe.py measures it and writes it beside the
+    # token files. Two things depend on it, and both are wrong without it: the
+    # bits-per-character figure the UI reports, and the length cap, because the
+    # UI promises the user a budget in CHARACTERS and the model counts tokens.
+    meta = TOKENIZER_PATH.parent / "meta.json"
+    chars_per_token = 1.0
+    if meta.exists():
+        chars_per_token = json.loads(meta.read_text(encoding="utf-8")).get(
+            "chars_per_token", 1.0)
+
     STATE.update(
         model=model,
-        tokenizer=CharTokenizer.load(TOKENIZER_PATH),
+        tokenizer=load_tokenizer(TOKENIZER_PATH),
         device=device,
         step=ckpt["step"],
         val_loss=ckpt["val_loss"],
+        chars_per_token=chars_per_token,
     )
-    print(f"loaded {CKPT_PATH.name}: {model.num_params():,} params on {device}")
+    print(f"loaded {CKPT_PATH.name}: {model.num_params():,} params on {device} "
+          f"({chars_per_token:.2f} chars/token)")
 
 
 class GenerateRequest(BaseModel):
@@ -114,7 +127,10 @@ def model_info() -> dict:
         "n_embd": model.config.n_embd,
         "step": s["step"],
         "val_loss": round(s["val_loss"], 4),
-        "bpc": round(s["val_loss"] / math.log(2), 3),
+        # Bits per CHARACTER. Cross-entropy is per token, so a BPE model would
+        # report ~3x its real figure (6.318 instead of 1.997) without this.
+        "bpc": round(s["val_loss"] / (math.log(2) * s["chars_per_token"]), 3),
+        "chars_per_token": round(s["chars_per_token"], 4),
         "device": str(s["device"]),
         "checkpoint": CKPT_PATH.name,
     }
@@ -148,12 +164,17 @@ async def stream_tokens(req: GenerateRequest) -> AsyncIterator[dict]:
     idx = torch.tensor([ids], dtype=torch.long, device=device)
     top_k = req.top_k or None
 
+    # req.max_tokens is a CHARACTER budget, because that is what the UI shows
+    # the user. Convert it to the token budget the model counts in.
+    token_budget = max(1, round(req.max_tokens / s["chars_per_token"]))
+
     loop = asyncio.get_running_loop()
     started = loop.time()
-    count = 0
+    count = 0      # tokens emitted
+    chars = 0      # characters they decoded to; equal for the char tokenizer
 
     stream = model.generate_stream(
-        idx, req.max_tokens, temperature=req.temperature,
+        idx, token_budget, temperature=req.temperature,
         top_k=top_k, stop_token=tok.eot_id,
     )
 
@@ -166,17 +187,19 @@ async def stream_tokens(req: GenerateRequest) -> AsyncIterator[dict]:
         if token is None:
             break
         count += 1
+        chars += len(tok.decode([token]))
         yield {"event": "char", "data": json.dumps({"c": tok.decode([token])})}
 
     elapsed = loop.time() - started
     yield {"event": "done", "data": json.dumps({
-        "chars": count,
+        "chars": chars,
+        "tokens": count,
         "seconds": round(elapsed, 3),
-        "chars_per_second": round(count / elapsed, 1) if elapsed > 0 else None,
+        "chars_per_second": round(chars / elapsed, 1) if elapsed > 0 else None,
         # True when the model emitted <eot> by itself rather than hitting the
         # cap. The eval harness measures this at ~65% for the smoke model, so
         # the web app can be honest about it rather than hiding a cut-off post.
-        "finished": count < req.max_tokens,
+        "finished": count < token_budget,
     })}
 
 

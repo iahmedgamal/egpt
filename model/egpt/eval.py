@@ -29,7 +29,7 @@ import torch
 
 from .clean import ARABIC_RE, arabic_ratio
 from .model import EGPT, GPTConfig
-from .tokenizer import CharTokenizer
+from .tokenizer import load_tokenizer
 from .train import pick_device
 
 WORD_RE = re.compile(r"\S+")
@@ -154,7 +154,13 @@ def corpus_baseline(path: Path, n: int) -> dict:
 def main():
     ap = argparse.ArgumentParser(description="Evaluate an EGPT checkpoint.")
     ap.add_argument("--ckpt", type=Path, default=Path("out/micro/ckpt.pt"))
-    ap.add_argument("--data-dir", type=Path, default=Path("data/processed"))
+    ap.add_argument("--data-dir", type=Path, default=Path("data/processed"),
+                    help="where tokenizer.json lives")
+    ap.add_argument("--corpus", type=Path, default=None,
+                    help="cleaned text for the baseline and copy check. Defaults to "
+                         "data-dir/masri.txt. The BPE run keeps its token files in a "
+                         "separate directory but must be scored against the SAME text "
+                         "as the character run, or the two results are not comparable.")
     ap.add_argument("-n", "--num", type=int, default=200)
     ap.add_argument("--max-tokens", type=int, default=200)
     ap.add_argument("--temperature", type=float, default=0.8)
@@ -176,7 +182,7 @@ def main():
     model = EGPT(GPTConfig(**ckpt["model_config"]))
     model.load_state_dict(ckpt["model"])
     model.to(device).eval()
-    tok = CharTokenizer.load(args.data_dir / "tokenizer.json")
+    tok = load_tokenizer(args.data_dir / "tokenizer.json")
 
     print(f"checkpoint {args.ckpt}  step {ckpt['step']}  "
           f"val loss {ckpt['val_loss']:.4f} ({ckpt['val_loss'] / math.log(2):.3f} bpc)")
@@ -185,10 +191,11 @@ def main():
                                args.temperature, args.top_k, args.prompt)
 
     print(f"loading corpus n-grams from {args.corpus_lines:,} lines ...")
-    grams, used = load_corpus_ngrams(args.data_dir / "masri.txt", args.ngram, args.corpus_lines)
+    corpus = args.corpus or (args.data_dir / "masri.txt")
+    grams, used = load_corpus_ngrams(corpus, args.ngram, args.corpus_lines)
 
     model_stats = evaluate(samples, grams, args.ngram)
-    real_stats = corpus_baseline(args.data_dir / "masri.txt", args.num)
+    real_stats = corpus_baseline(corpus, args.num)
 
     print(f"\n{'metric':<22} {'model':>10} {'real tweets':>13}   note")
     print("-" * 72)

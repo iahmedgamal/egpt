@@ -26,7 +26,7 @@ from pathlib import Path
 import torch
 
 from .model import EGPT, GPTConfig
-from .tokenizer import CharTokenizer
+from .tokenizer import load_tokenizer
 from .train import pick_device
 
 
@@ -66,7 +66,7 @@ def main():
     model = EGPT(GPTConfig(**ckpt["model_config"]))
     model.load_state_dict(ckpt["model"])
     model.to(device).eval()
-    tok = CharTokenizer.load(args.tokenizer)
+    tok = load_tokenizer(args.tokenizer)
 
     settings = {"temp": args.temperature, "topk": args.top_k,
                 "len": args.max_tokens, "n": args.num}

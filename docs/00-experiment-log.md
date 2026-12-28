@@ -190,3 +190,176 @@ at temperature 1.0 with no top-k before concluding anything.
 
 **Next:** more steps before more parameters, since the loss was still falling. And the gold
 evaluation set, which still blocks every claim about quality that is not mechanical.
+
+## Run 003 — `micro-bpe.json`, the tokenizer comparison
+
+**Date:** 2026-12-28 · **Hardware:** 1× RTX 4090, Runpod SECURE, US-NC-1 · **Cost:** $0.25 ·
+**Artifacts:** `runs/003-micro-bpe-{loss.jsonl,config.json,eval.json,tokenizer.json}`
+
+Experiment 2 from the data ladder, finally run: **does a learned vocabulary beat one character
+per token, on the same tweets?**
+
+### Setup — what was held constant, and what wasn't
+
+| | run 002 (char) | run 003 (BPE) |
+|---|---|---|
+| architecture | 8L / 8H / 512, block 256 | identical |
+| tweets | 4,533,829 | identical, same val split |
+| epochs | 3.75 | 3.75 |
+| vocab | 192 | 8,192 |
+| params | 25,797,120 | 29,893,120 |
+| train tokens | 262,248,569 | 81,768,918 |
+| steps | 30,000 | 9,360 |
+| wall clock | 30.5 min | **11.0 min** |
+
+The val split is *replayed*, not re-rolled: `prepare.py` seeds `random` with 1337 and makes one
+`random.random()` call per kept line, so `prepare_bpe.py` reproduces the sequence and puts the
+same tweets in val. Without that a bits-per-character gap of a few hundredths would mean nothing.
+
+**Matching epochs, not steps.** This holds *data* constant and lets compute fall where it may.
+It is the comparison the data-ladder question needs, and it has a confound worth naming: the BPE
+run also gets a third the gradient steps. A 30,000-step BPE run at 12 epochs would separate
+tokenizer from step count, and has not been done.
+
+### Result: a tie on quality, a 2.8× win on time
+
+**Val 1.997 bpc, against 1.990 for the character model.** The character tokenizer won by 0.007
+bits — inside any reasonable noise band, and achieved with 4.1M fewer parameters.
+
+The curve is more interesting than the endpoint. Matched on characters seen, BPE *trailed* early,
+crossed over, then lost the lead again in the final stretch:
+
+| chars seen | BPE bpc | char bpc | lead |
+|---|---|---|---|
+| 52M | 2.445 | 2.401 | char 0.044 |
+| 156M | 2.236 | 2.228 | char 0.008 |
+| 467M | 2.083 | 2.092 | **BPE 0.009** |
+| 674M | 2.031 | 2.037 | **BPE 0.006** |
+| ~975M (final) | 1.997 | 1.990 | char 0.007 |
+
+The character run's long cosine tail is what closed it: it gained 0.059 bpc over its last 10,000
+steps, where BPE's compressed schedule had already flattened (1.997 at step 9,000, 1.998 at 9,360
+— it finished slightly *worse* than its own best).
+
+### Generation metrics, 300 samples, temperature 0.8, top-k 40
+
+Identical settings to run 002 except `--max-tokens 64` rather than 200, so that both models get
+the same ~200-**character** budget.
+
+| metric | char | BPE | real tweets |
+|---|---|---|---|
+| len_mean | 73.68 | **55.26** | 62.73 |
+| words_mean | 14.97 | **12.12** | 12.05 |
+| looping | 0.0200 | **0.0067** | 0.0033 |
+| fully_arabic | 0.9933 | 1.0000 | 0.9833 |
+| terminated | 0.9967 | 0.9900 | 0.9967 |
+| distinct_1 | **0.4647** | 0.4072 | 0.6165 |
+| distinct_2 | **0.8986** | 0.8276 | 0.9677 |
+| copied_5grams | **0.0584** | 0.0707 | 0.0000 |
+| emoji_rate | **0.0162** | 0.0098 | 0.0163 |
+
+**Looping fell 3×** and post length moved toward the corpus — the tripled context doing what it
+was expected to do. Against that, **memorisation rose 21%** (5.84% → 7.07% of 5-word spans
+verbatim) and lexical variety fell further from the corpus. Larger tokens make reciting cheaper:
+copying a phrase costs fewer correct predictions when one token is a whole word.
+
+**Verdict for the ladder: the tokenizer is an efficiency win, not a quality win.** 4.2M parameters
+in an embedding table bought 2.8× the throughput and traded looping for memorisation.
+
+### The headline negative result: it switches out of Masri
+
+Prompt-driven testing in the web app found something the 300-sample harness missed entirely,
+because those samples all start from `<eot>` rather than from a topic.
+
+Civic prompts produce fluent **Modern Standard Arabic nonsense**:
+
+```
+مصر          -> مصر لا تنسي ان تلد مصر بل تولد في ثورات الشعب العريق، والتي انجبت مصر وجيشها
+                "Egypt does not forget to give birth to Egypt, but is born in the revolutions
+                 of the ancient people, which gave birth to Egypt and its army"
+الديمقراطيه  -> الديمقراطيه لا تصلح للدوله ودوله الكويت
+                "Democracy is not suitable for the state and the state of Kuwait"
+```
+
+Colloquial prompts produce real Egyptian:
+
+```
+النهارده     -> النهارده عيد ميلادك يا جميل
+الحريه       -> الحريه ليها معني تاني 😂
+يا جماعه     -> انا بحب الراجل التقيل ده ف نفسي اوي بجد ❤❤
+```
+
+Note `لا تنسي`, `لا تصلح`, `انجبت` in the first group: that is news-register MSA. A Masri speaker
+writes `مصر مش هتنسى`, not `مصر لا تنسي`.
+
+**The trigger is not abstraction.** `الحريه` — freedom — is as abstract as `الديمقراطيه` and
+produced idiomatic, *wry* Masri with correctly-placed emoji. The difference is which register each
+word keeps company with **inside this corpus**: Egyptians tweet about democracy and the state in
+MSA, and about birthdays, crushes and complaints in Masri. The model follows the word's company,
+not its meaning.
+
+This is the sharpest statement yet of the failure `GOALS.md` names — the model is worst at exactly
+what v1 specified — and it relocates the cause. It is not capacity, not tokenization, and not
+training length. **Masri civic text barely exists in a tweet corpus.** No tokenizer fixes a
+register that is not in the data. Either the corpus gains a source where Egyptians discuss public
+topics in dialect (comment threads, YouTube replies, forums), or the v1 task changes to what the
+data supports.
+
+Also confirmed, and relevant to any public demo: prompted with `احا`, the model produced fluent
+Egyptian profanity (`يابن الوسخه`, `بتعرص`). The README's "it will say offensive things" is not a
+hypothetical.
+
+### BPE as an accidental corpus audit
+
+A vocabulary of 8,192 learned from the corpus turns out to be a duplicate detector. These are
+**single tokens**:
+
+```
+42 chars  السيد_الحوثي_اتسجنون_رجلا_ان_يقول_ربي_الله
+39 chars  التذكير_الاخير_لقاده_المسلمين_بامر_الله
+28 chars  عاجل_تحذير_ونذير_لجميع_البشر
+```
+
+A 42-character string only becomes one token if it appeared thousands of times. These are bot
+hashtag campaigns that exact-document dedup never caught, because the hashtags sit inside
+otherwise-varied tweets. **122 of 8,000 merges (1.5%) contain `_`; 18 are campaign-length** — and
+they are MSA religious-political spam, not Masri. Vocabulary slots spent on bot output.
+
+Cheap filter for the next prepare run, and a measurement to take first: drop tokens matching
+`_`-joined runs over ~12 characters, or filter the tweets carrying them, and report how many
+documents that removes.
+
+Privacy re-checked on the published vocabulary: no `@`, no `.com`, longest digit run 4 (years, not
+phone numbers). `clean.py` held.
+
+### Three bugs, each caught before it corrupted a number
+
+- **`" ?[^ ]+"` cannot match a run of spaces**, so `"a  b"` lost one and encode/decode stopped
+  being lossless. The corpus has zero double spaces so nothing built was affected, but a tokenizer
+  that quietly drops characters invalidates every loss measured through it. Caught by the
+  round-trip test on its first run.
+- **`BPETokenizer.decode` dropped `<eot>` instead of rendering `"\n"`**, which `CharTokenizer`
+  does. Everything downstream splits on `"\n"` to find post boundaries, so the first 300 eval
+  samples came back as several tweets glued together, averaging 208 characters against a corpus
+  mean of 60. Caught by `len_mean` being absurd, now pinned by a test.
+- **bpc was computed as `loss / ln 2`** in `train.py`, `eval.py` and `server/app.py`. That is bits
+  per *token*. For a vocabulary carrying 3.16 characters per token it reports ~3× the true figure
+  — **6.318 instead of 1.997**. All three now divide by the corpus's characters-per-token, which
+  `prepare_bpe.py` measures and writes to `meta.json`.
+
+The last one is the dangerous class: it does not crash, and the number it produces is plausible
+enough to publish.
+
+### Operational notes
+
+- 70 ms/step against the character run's 61 ms, **+15%**, from the output projection widening
+  from 512→192 to 512→8,192. Predicted 16% from FLOPs; measured 15%.
+- GPU 100% util, 8.7 GB of 24 GB. Still two thirds of the card unused.
+- Community 4090 capacity was exhausted at both the constrained and unconstrained create; the run
+  went to SECURE at $0.89/hr instead of $0.34. Total $0.2530 for ~17 minutes of pod life.
+- BPE training itself is single-threaded Python: 168 s for 8,000 merges over 865,223 word types
+  from 1M tweets. Fine here, a target for the 3B path.
+
+**Next:** the 30,000-step BPE run that separates tokenizer from step count; a prompted eval set so
+the harness can see the register failure that 300 `<eot>`-seeded samples cannot; and the gold
+evaluation set, which still blocks every non-mechanical claim.

@@ -12,7 +12,7 @@ from pathlib import Path
 import torch
 
 from .model import EGPT, GPTConfig
-from .tokenizer import CharTokenizer
+from .tokenizer import load_tokenizer
 from .train import pick_device
 
 
@@ -21,7 +21,7 @@ def load(ckpt_path: Path, tokenizer_path: Path, device: str):
     model = EGPT(GPTConfig(**ckpt["model_config"]))
     model.load_state_dict(ckpt["model"])
     model.to(device).eval()
-    return model, CharTokenizer.load(tokenizer_path), ckpt
+    return model, load_tokenizer(tokenizer_path), ckpt
 
 
 def main():
