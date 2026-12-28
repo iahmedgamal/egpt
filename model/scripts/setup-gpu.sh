@@ -21,15 +21,33 @@ fi
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 
 say "Python environment"
-if ! command -v uv >/dev/null; then
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  export PATH="$HOME/.local/bin:$PATH"
+# Runpod's PyTorch images already carry a CUDA build of torch matched to the
+# host's CUDA version. Reuse it: installing our own wheel over it risks a
+# CUDA mismatch, and the download is gigabytes for no gain.
+PREINSTALLED=$(python3 -c 'import torch,sys; sys.stdout.write("yes" if torch.cuda.is_available() else "no")' 2>/dev/null || echo "no")
+
+if [ "$PREINSTALLED" = "yes" ]; then
+  python3 -c 'import torch; print(f"  using preinstalled torch {torch.__version__} (CUDA {torch.version.cuda})")'
+  python3 -c 'import numpy' 2>/dev/null || pip install --quiet numpy
+  mkdir -p .venv/bin
+  # A shim, so every later command in this repo can say .venv/bin/python
+  # whether the environment is ours or the image's.
+  printf '#!/bin/sh\nexec %s "$@"\n' "$(command -v python3)" > .venv/bin/python
+  chmod +x .venv/bin/python
+else
+  echo "  no CUDA torch found; building our own environment"
+  if ! command -v uv >/dev/null; then
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    export PATH="$HOME/.local/bin:$PATH"
+  fi
+  uv venv --python 3.12
+  # The CUDA wheel, not the default PyPI one -- that is the CPU build and
+  # would train at about 1% of the speed while nvidia-smi sits at 0%.
+  CUDA_TAG=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | awk -F. '{print ($1 >= 580) ? "cu130" : "cu124"}')
+  echo "  installing torch for $CUDA_TAG"
+  uv pip install --quiet torch --index-url "https://download.pytorch.org/whl/$CUDA_TAG"
+  uv pip install --quiet numpy
 fi
-uv venv --python 3.12
-# The CUDA wheel, not the default PyPI one -- that is the CPU build and would
-# train at about 1% of the speed while nvidia-smi sits at 0%.
-uv pip install --quiet torch --index-url https://download.pytorch.org/whl/cu124
-uv pip install --quiet numpy
 
 say "Checking torch sees the GPU"
 .venv/bin/python - <<'PY'
