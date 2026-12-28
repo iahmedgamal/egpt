@@ -2,6 +2,7 @@
 firebaseData.json
 model/data/raw/
 model/data/processed/
+model/data/processed-bpe/
 *.bin
 *.npy
 !model/data/sample/*

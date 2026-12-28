@@ -21,7 +21,20 @@ import numpy as np
 import torch
 
 from .model import EGPT, GPTConfig
+from .bpe import BPETokenizer
 from .tokenizer import CharTokenizer
+
+
+def load_tokenizer(path):
+    """Either tokenizer, chosen by what the file says it is.
+
+    Experiment 2 trains the same architecture on the same tweets through two
+    different vocabularies, so the training loop has to accept both. The two
+    share an interface: vocab_size, eot_id, encode, decode.
+    """
+    import json
+    kind = json.loads(path.read_text(encoding="utf-8")).get("type", "char")
+    return (BPETokenizer if kind == "bpe" else CharTokenizer).load(path)
 
 DEFAULTS = dict(
     # data
@@ -164,7 +177,19 @@ def main():
         torch.backends.cudnn.allow_tf32 = True
 
     data_dir = Path(cfg["data_dir"])
-    tokenizer = CharTokenizer.load(data_dir / "tokenizer.json")
+    tokenizer = load_tokenizer(data_dir / "tokenizer.json")
+
+    # Bits per CHARACTER, not per token. Cross-entropy is per token, so a
+    # tokenizer that packs 3.16 characters into each one would otherwise report
+    # a number ~3x larger for identical modelling quality. Dividing by the
+    # corpus's characters-per-token makes the character and BPE runs directly
+    # comparable -- which is the entire point of experiment 2.
+    meta_path = data_dir / "meta.json"
+    chars_per_token = 1.0
+    if meta_path.exists():
+        chars_per_token = json.loads(meta_path.read_text(encoding="utf-8")).get(
+            "chars_per_token", 1.0)
+    bits_per_char = math.log(2) * chars_per_token
     splits = {"train": load_split(data_dir, "train"), "val": load_split(data_dir, "val")}
 
     model_cfg = GPTConfig(
@@ -233,7 +258,7 @@ def main():
             # Bits per character is the interpretable number for a char model:
             # the average number of bits needed to encode one character. Lower
             # is better; ~1.5 bpc means genuinely fluent text.
-            bpc = losses["val"] / math.log(2)
+            bpc = losses["val"] / bits_per_char
             print(f"step {step:>6} | train {losses['train']:.4f} | val {losses['val']:.4f} "
                   f"| {bpc:.3f} bpc | lr {lr:.2e}")
             with open(log_path, "a") as f:
@@ -282,7 +307,7 @@ def main():
                   f"| eta {eta / 60:.0f}m")
 
     save(last_path, cfg["max_iters"], None)
-    print(f"\nbest val loss {best_val:.4f} ({best_val / math.log(2):.3f} bpc) -> {out_dir / 'ckpt.pt'}")
+    print(f"\nbest val loss {best_val:.4f} ({best_val / bits_per_char:.3f} bpc) -> {out_dir / 'ckpt.pt'}")
 
 
 if __name__ == "__main__":
