@@ -2,6 +2,11 @@
 
     python -m egpt.sample --ckpt out/run/ckpt.pt -n 5
     python -m egpt.sample --ckpt out/run/ckpt.pt --prompt "الديمقراطيه"
+    python -m egpt.sample --ckpt out/sft/ckpt.pt  --topic "الزحمه"
+
+--prompt continues text, which is what a pretrained checkpoint does.
+--topic asks for a post about something, which only an SFT checkpoint
+understands; see egpt/prompt.py for the format and egpt/sft.py for why.
 """
 
 from __future__ import annotations
@@ -12,6 +17,7 @@ from pathlib import Path
 import torch
 
 from .model import EGPT, GPTConfig
+from .prompt import prompt_ids
 from .tokenizer import load_tokenizer
 from .train import pick_device
 
@@ -29,6 +35,8 @@ def main():
     ap.add_argument("--ckpt", type=Path, default=Path("out/run/ckpt.pt"))
     ap.add_argument("--tokenizer", type=Path, default=Path("data/processed/tokenizer.json"))
     ap.add_argument("--prompt", default="", help="seed text; empty starts a fresh post")
+    ap.add_argument("--topic", default="", help="ask for a post about this topic "
+                    "(instruction format — needs an SFT checkpoint)")
     ap.add_argument("-n", "--num", type=int, default=5)
     ap.add_argument("--max-tokens", type=int, default=200)
     ap.add_argument("--temperature", type=float, default=0.8)
@@ -41,15 +49,29 @@ def main():
     if args.seed is not None:
         torch.manual_seed(args.seed)
     model, tok, ckpt = load(args.ckpt, args.tokenizer, device)
-    print(f"# {args.ckpt} — step {ckpt['step']}, val loss {ckpt['val_loss']:.4f}\n")
+    stage = ckpt.get("stage", "pretrain")
+    print(f"# {args.ckpt} — {stage}, step {ckpt['step']}, val loss {ckpt['val_loss']:.4f}\n")
 
-    ids = [tok.eot_id] + tok.encode(args.prompt)
+    if args.topic and args.prompt:
+        raise SystemExit("--topic and --prompt are different modes; pass one")
+    if args.topic and stage != "sft":
+        # Not fatal: seeing a base model ignore the instruction is instructive.
+        print(f"# warning: {args.ckpt} was never fine-tuned on instructions, so "
+              f"'موضوع:' is just text to it\n")
+
+    if args.topic:
+        ids = prompt_ids(tok, args.topic)
+    else:
+        ids = [tok.eot_id] + tok.encode(args.prompt)
+
     for i in range(args.num):
         idx = torch.tensor([ids], dtype=torch.long, device=device)
         out = model.generate(idx, args.max_tokens, temperature=args.temperature,
                              top_k=args.top_k, stop_token=tok.eot_id)
-        # Drop the leading <eot> we primed with, keep text up to the next one.
-        text = tok.decode(out[0].tolist()[1:]).strip().split("\n")[0]
+        # Keep only what the model added, and stop at the first boundary.
+        text = tok.decode(out[0].tolist()[len(ids):]).strip().split("\n")[0]
+        if args.prompt:
+            text = args.prompt + text
         print(f"{i + 1}. {text}")
 
 

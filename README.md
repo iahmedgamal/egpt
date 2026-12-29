@@ -13,6 +13,8 @@ successful ones. If you are learning this too, the code is meant to be read.
 ---
 
 Goals, status and what each step costs: **[GOALS.md](GOALS.md)**.
+What is missing, ranked, and why the architecture is not the gap:
+**[docs/04-roadmap.md](docs/04-roadmap.md)**.
 
 ## The question this repo exists to answer
 
@@ -32,6 +34,18 @@ publish the curve. That curve is the point; the chat app is the demo.
 | `server/` — FastAPI streaming inference | **works**, SSE token streaming |
 | `web/` — React chat app, RTL | **works** |
 | deploy — docker-compose + Coolify | **live** at [egpt.shankout.dev](https://egpt.shankout.dev) |
+
+**Run 004 is done.** The model can now be *asked* for something, not only continued.
+`egpt/sft.py` fine-tunes a pretrained checkpoint on (topic, post) pairs with the loss
+masked off the prompt — 99 seconds on an M1, and the topic word appears in 25.0% of
+samples against the base model's 10.9%. The pipeline works; the instruction data is 89
+LLM-written seed pairs and is the next thing a native speaker should replace. Design in
+[`docs/05-supervised-finetuning.md`](docs/05-supervised-finetuning.md).
+
+```bash
+python -m egpt.sft --init out/micro/ckpt.pt --data data/sft/seed.jsonl --out out/sft-micro
+python -m egpt.sample --ckpt out/sft-micro/ckpt.pt --topic "الزحمه" -n 5
+```
 
 **Run 002 is done.** 25.8M parameters, 983M tokens, 33 minutes on a rented RTX 4090,
 **$1.14**. Validation loss 1.3792 — **1.990 bits per character**, down from 7.841 at
@@ -61,7 +75,9 @@ EGPT/
 │   │   ├── tokenizer.py   # character-level tokenizer
 │   │   ├── clean.py       # Arabic normalisation + corpus filters
 │   │   ├── prepare.py     # raw dump -> train.bin / val.bin
-│   │   ├── train.py       # training loop
+│   │   ├── train.py       # training loop (pretraining)
+│   │   ├── sft.py         # supervised fine-tuning — instruction following
+│   │   ├── prompt.py      # the instruction format, in one place
 │   │   ├── sample.py      # generation from a checkpoint
 │   │   ├── chat.py        # interactive streaming REPL
 │   │   ├── eval.py        # behavioural metrics vs a corpus baseline
@@ -71,6 +87,7 @@ EGPT/
 │   │   ├── micro.json     # 25M params  — the v1 baseline, ~1-2 h on a 4090
 │   │   └── small.json     # 85M params  — the 5-hour run
 │   └── data/
+│       ├── sft/           # instruction pairs — seed set is LLM-written, committed
 │       ├── raw/           # gitignored
 │       ├── processed/     # gitignored — rebuilt by prepare.py
 │       └── sample/        # a small committed slice, so results reproduce
@@ -167,6 +184,17 @@ python -m egpt.train --config configs/micro.json    # default 30,000-step run
 Any config key overrides from the CLI: `--max_iters 20000 --lr 6e-4`.
 Device is auto-detected (cuda → mps → cpu).
 
+### Fine-tune so it can be asked, not just continued
+
+```bash
+python -m egpt.sft --init out/micro/ckpt.pt --data data/sft/seed.jsonl --out out/sft-micro
+```
+
+89 pairs, 8 epochs, 99 seconds on an M1. Same objective as pretraining — the only
+difference is that the loss is masked off the instruction, so the model is graded on what
+it writes rather than on repeating the prompt. Why that one change turns a continuer into
+a responder: [`docs/05-supervised-finetuning.md`](docs/05-supervised-finetuning.md).
+
 ### What a real run costs
 
 Measured, not projected. Run 002 on one rented RTX 4090:
@@ -194,7 +222,13 @@ debugging; real runs go to a rented GPU. Full walkthrough: [`docs/02-gpu-run.md`
 ```bash
 python -m egpt.sample --ckpt out/micro/ckpt.pt -n 5
 python -m egpt.sample --ckpt out/micro/ckpt.pt --prompt "الديمقراطيه" -n 3
+python -m egpt.sample --ckpt out/sft-micro/ckpt.pt --topic "الزحمه" -n 3
 ```
+
+`--prompt` continues text, which is what a pretrained checkpoint does. `--topic` asks for
+a post about something, which only a fine-tuned checkpoint understands — pass it to a base
+checkpoint and it prints a warning, because watching a base model ignore the instruction
+is the clearest demonstration of what fine-tuning changed.
 
 ---
 

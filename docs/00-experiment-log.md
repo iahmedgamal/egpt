@@ -363,3 +363,103 @@ enough to publish.
 **Next:** the 30,000-step BPE run that separates tokenizer from step count; a prompted eval set so
 the harness can see the register failure that 300 `<eot>`-seeded samples cannot; and the gold
 evaluation set, which still blocks every non-mechanical claim.
+
+---
+
+<a id="run-004"></a>
+
+## Run 004 — supervised fine-tuning, the first post-training stage
+
+**2026-12-29 · `egpt/sft.py` · M1 (MPS, fp32) · 99 s · free**
+
+Prompted by a fair question about the model: *it's basic — what's missing?* The answer
+is written up in [`04-roadmap.md`](04-roadmap.md); this is the first item from it that
+got built. Design notes in [`05-supervised-finetuning.md`](05-supervised-finetuning.md).
+
+Everything in runs 001–003 is **pretraining**: predict the next token of a tweet. That
+produces a continuer. Prompted with `الزحمه` it finishes the sentence — it has no
+representation of "write a post *about* traffic". SFT is the stage that changes that, and
+the surprise for anyone learning this is how little changes mechanically: same model, same
+cross-entropy, same optimiser. One difference — **the loss is masked off the prompt**.
+
+### Setup
+
+| | |
+|---|---|
+| initialised from | `out/micro/ckpt.pt` — run 002, step 30,000, val 1.3792 |
+| data | `data/sft/seed.jsonl`, 89 (topic, post) pairs, 74 distinct topics |
+| supervised tokens | **4,578** — against 262,000,000 in pretraining |
+| split | 81 train / 8 val |
+| schedule | 8 epochs × 6 steps = 48 steps, lr 3e-5 → 3e-6, warmup 20 |
+| format | `<eot> موضوع: X <eot> post <eot>`, prompt positions set to `-1` |
+
+The 89 pairs were written by a language model, not a native speaker. Stated plainly in
+`data/sft/README.md`: the file exists to make the pipeline runnable, not to make the model
+good. It does not settle whether synthetic Masri belongs on the data ladder.
+
+### Result: it works, and the size of the effect is the point
+
+| epoch | train | val |
+|---|---|---|
+| 1 | 1.3923 | 1.3393 |
+| 3 | 1.1591 | 1.3024 |
+| **6** | 0.9540 | **1.2573** |
+| 8 | 0.8985 | 1.2611 |
+
+Best val at epoch 6, then train keeps falling while val turns up — memorisation starting,
+on 81 examples, exactly on schedule.
+
+**Topic adherence, measured.** 8 topics × 8 samples per model, temperature 0.8, top-k 40,
+fixed seed, counting how often the topic word itself appears in the generated post:
+
+| | topic word present | mean length |
+|---|---|---|
+| base (run 002) | 7/64 — **10.9%** | 73 chars |
+| after SFT | 16/64 — **25.0%** | 64 chars |
+
+A 2.3× improvement from 4,578 supervised tokens and 99 seconds on a laptop. Honest caveat:
+n=64 per arm, two-proportion z ≈ 2.07, p ≈ 0.04 — real, but close enough to the line that
+it needs repeating at a larger n before it gets quoted as a headline.
+
+**The clearest demonstration was accidental.** Sampling the base checkpoint with `--topic`
+at a fixed seed returns the *same first sample for every topic* — `الزحمه`, `رمضان` and
+`الشغل` all produced the identical opening. The instruction is not weak to a base model,
+it is invisible: changing the topic changes nothing because those tokens carry no
+conditioning. After SFT the same seed and the same three topics diverge immediately
+(`علي الزحمه` / `علي الزمالك` / `علي الريح`). That is conditioning existing where
+previously there was none, and it is visible in three samples without any metric.
+
+### What it did not do
+
+It did not make the Egyptian better, and it did not add knowledge. Most samples still
+drift off-topic after a clause, and several are as incoherent as the base model's. With
+4,578 supervised tokens that is the expected result: SFT taught the *shape* of
+"instruction → post", not anything about traffic, work or Ramadan. Those came from
+pretraining or not at all.
+
+Epoch-by-epoch samples show the honest middle: epoch 5–6 produced on-topic lines
+(`الزحمه في الحر من عند المحاضرات`, `محاضره اول يوم رمضان`), and epoch 8 produced
+rambling. Reading the samples was the only way to see that — val loss at epoch 8 was
+0.004 away from the best.
+
+### Two things built along the way
+
+- **`egpt/prompt.py`** holds the instruction format in one place, because `sft.py`,
+  `sample.py`, `chat.py` and the server all have to agree on it to the character. A prompt
+  that differs by one space at inference conditions the model on a prefix it never saw.
+- **`--topic` on `sample.py` and `--instruct` on `chat.py`.** Against a base checkpoint
+  they warn instead of failing, deliberately: watching a base model ignore an instruction
+  is the best available demonstration of what this stage does.
+
+### A bug the tests caught before it cost anything
+
+The mask is `y[:len(prompt) - 1] = -1`, not `y[:len(prompt)]`. The position whose target
+is the response's *first* token is the single most important signal in the file — it is
+the model learning "after this separator, start answering". Masking it is an off-by-one
+that trains fine, loses that signal, and leaves a healthy-looking loss curve.
+`tests/test_sft.py` pins the alignment and separately asserts that the masked and unmasked
+losses differ, which is the test that would catch `ignore_index` quietly not applying.
+
+**Next:** 200–500 instruction pairs from a native speaker, written with the gold set and
+kept disjoint from it. Then the same measurement at n≥300. Preference tuning (DPO) comes
+after that, and needs an SFT model good enough that two of its samples differ in quality.

@@ -83,6 +83,7 @@ tells us whether 60B tokens is the right target or an expensive guess.
 | **Tokenizer** | Character-level first (transparent, no training step), then train a byte-level BPE and **measure the difference** — that comparison is experiment 2. |
 | **Hardware** | Develop and smoke-test on the M1 (16 GB, MPS). Real runs on a rented GPU (RunPod / Vast / Lambda / Modal). Code auto-detects cuda → mps → cpu. |
 | **Corpus** | `firebaseData.json`, 11.0M tweets, 1.5 GB. **Never committed.** Gitignored; a ~5k-line cleaned sample lives in `model/data/sample/` so results reproduce. |
+| **Post-training** | Pretrain, then supervised fine-tune on (topic, post) pairs with the loss masked off the prompt. The instruction format lives in `model/egpt/prompt.py` and nowhere else — `sft.py`, `sample.py`, `chat.py` and the server must agree on it character for character. No new special tokens: `<eot>` is the turn separator, because changing `vocab_size` makes every existing checkpoint unloadable. |
 | **Backend** | FastAPI, Python, model in-process, SSE token streaming. |
 | **Frontend** | React 19 + Vite + TypeScript strict + Tailwind v4 + TanStack for chat state. **RTL is a requirement, not a polish item.** |
 | **Deploy** | `egpt.shankout.dev`. docker-compose, nginx on 80 proxying `/api/*` to the backend, via Coolify — same shape as the other shankout.dev projects. |
@@ -95,6 +96,8 @@ model/      Python. Everything that touches a tensor. No web concerns.
 server/     FastAPI inference. Thin: load checkpoint, tokenize, sample, stream.  (todo)
 web/        React chat app. No ML concerns.                                      (todo)
 docs/       Experiment write-ups, including the ones that failed.
+            04-roadmap.md is the standing answer to "what is missing" — read it
+            before proposing architecture work; the architecture is not the gap.
 ```
 
 Ship in that order. `model/` is the project; the rest serves it.
@@ -113,7 +116,14 @@ Ship in that order. `model/` is the project; the rest serves it.
   Egyptian mobile numbers; this repo is public. Do not relax that filter. See
   `docs/00-experiment-log.md` run 000.
 
-Next: full `prepare.py` run, then `micro.json` on a rented GPU.
+`egpt/sft.py` adds the second training stage (run 004, 2026-12-29). 89 seed pairs, 4,578
+supervised tokens, 99 s on the M1: topic word present in 25.0% of samples against the base
+model's 10.9%. The pipeline is real and the data is not — the seed file is LLM-written and
+labelled as such in `model/data/sft/README.md`. **It does not settle open question 2**
+(whether synthetic Masri is a rung on the ladder); do not treat it as having done so.
+
+Next: 200–500 instruction pairs from a native speaker, written with the gold set and kept
+disjoint from it. Then the roadmap in `docs/04-roadmap.md`, in the order it gives.
 
 ## Known corpus facts (measured, not guessed)
 
@@ -148,3 +158,7 @@ Re-derive with `python -m egpt.prepare --limit N`; don't restate these from memo
 - Report results honestly, including runs that produced garbage. In a learning repo those are
   the most useful part.
 - Keep `model/` free of web concerns and `web/` free of ML concerns.
+- **"Make the model better" is three different jobs.** Better Egyptian is pretraining
+  (data, parameters). Following instructions is post-training (SFT, then DPO). Remembering
+  or citing is inference plumbing (context window, KV cache, retrieval). Say which one a
+  suggestion is before making it; `docs/04-roadmap.md` ranks all three.
