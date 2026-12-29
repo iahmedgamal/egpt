@@ -3,7 +3,11 @@
 Where EGPT is, where it is going, and what each step actually costs. Numbers here are
 measured in this repository, not estimated — if one has no source, treat it as wrong.
 
-Last updated 28 December 2026, after run 002.
+Last updated 29 December 2026, after run 004.
+
+What is missing and in what order — the engineering answer to "how do I make it better" —
+is a separate document: [`docs/04-roadmap.md`](docs/04-roadmap.md). This file is what the
+project is for; that one is what it lacks.
 
 ---
 
@@ -19,6 +23,10 @@ Last updated 28 December 2026, after run 002.
 
 It writes idiomatic Egyptian Arabic for about eight words, then drifts. It has never been
 graded by a native speaker.
+
+Since run 004 there is also a fine-tuned checkpoint that takes a topic and writes a post
+about it — weakly: the topic word appears in 25.0% of samples against the base model's
+10.9%, from 4,578 supervised tokens. The pipeline exists; the instruction data does not.
 
 ---
 
@@ -71,6 +79,22 @@ It is worst on abstract and political text — which is what the original brief 
 That gap is a distribution problem, not a training problem: casual tweets contain little
 political argument. Either the corpus changes or the stated task does.
 
+### Post-training, which serves this goal — started at run 004
+
+"Be good at one narrow thing" needs the thing to be *askable*. Pretraining alone produces
+a continuer: it writes Egyptian, but it cannot be given a task. `egpt/sft.py` adds the
+second stage — supervised fine-tuning on (topic, post) pairs with the loss masked off the
+prompt. Same objective, same optimiser; what changes is which tokens carry the loss.
+
+Built and measured in [run 004](docs/00-experiment-log.md#run-004), 99 seconds on the M1.
+What it needs now is data, not code: the seed set is 89 LLM-written pairs, and **200–500
+pairs from a native speaker is the single largest quality change available for the
+effort** — written alongside the gold set below, from the same topic list, kept strictly
+disjoint from it.
+
+Preference tuning (DPO) is the stage after that, and it is not built. SFT teaches the
+shape of a good answer; it has no worse answer to contrast with.
+
 ## 4. A gold evaluation set
 
 **Not started. Blocks every quality claim in this repository.**
@@ -120,6 +144,19 @@ Fine-tuning an existing multilingual base would be cheaper and would produce a b
 Egyptian model. The non-goals rule it out. This is the harder road taken deliberately, and
 it is written down here so the trade stays deliberate.
 
+That trade now has its own document, because the question deserves a costed answer rather
+than a sentence: [`docs/06-continued-pretraining.md`](docs/06-continued-pretraining.md).
+Short version, from this repo's measured constants — 250 GB of cleaned Egyptian is 43–62B
+tokens, and putting a **7B** base model through 50B of them costs about **$3,646**, against
+**$3,300** to train 3B from scratch. Same money, and the result would not be close, because
+the base arrives already knowing grammar, world facts and reasoning while this road has to
+learn all three from tweets.
+
+It stays a **separate project**, not a change of direction here. EGPT remains from-scratch;
+the other road consumes what this one produces — the corpus, `clean.py`, the dialect
+classifier, the BPE tooling, the gold set, the instruction set, the evaluation harness. None
+of those is the model, and all of them are reusable.
+
 ## 6. Be a reference for other people
 
 **Ongoing, and the part most likely to outlast the model.** Public and MIT from the first
@@ -132,7 +169,10 @@ milestones, the test that was wrong when the model was right.
 
 ## Next, in order
 
-1. **Write the gold set.** 100 tweets by hand. Unblocks goals 2 and 3. Hours, not days.
+1. **Write the gold set, and the instruction set with it.** 100 held-out tweets by hand
+   for evaluation, plus 200–500 (topic, post) pairs for fine-tuning, from one topic list
+   and strictly disjoint. Unblocks goals 2 and 3 and is the largest available quality
+   change for the hours spent. Days, not weeks.
 2. **Measure the dialect filter's accuracy.** Label 500 accepted tweets by hand. The filter
    currently has *no measured accuracy*, and at 327 GB that becomes the difference between
    training on Masri and training on "some Arabic".
@@ -149,12 +189,13 @@ milestones, the test that was wrong when the model was right.
 
 | # | Question |
 |---|---|
-| 1 | How much Masri the author hand-writes for the gold set. |
+| 1 | How much Masri the author hand-writes for the gold set and the instruction set. |
 | 2 | Whether synthetic LLM-generated Masri becomes its own rung on the ladder. |
-| 3 | Topic conditioning: a control token per topic, or prompt-only. |
+| 3 | Topic conditioning: a control token per topic, or prompt-only. Run 004 used prompt-only because it needs no vocabulary change; a control token is still untested. |
 | 4 | Where 327 GB of Egyptian Arabic comes from, and under what rights. |
 | 5 | Dialect identification at web scale. |
 | 6 | Whether 3B is funded as one run or staged. |
+| 7 | Whether the v1 task stays "topic → post" now that the model can be conditioned on one, or becomes multi-turn — which needs a longer context than 256 characters. |
 
 Rights are the question that does not get easier with scale. The 11M-tweet dump stays out of
 this repository because redistribution permission was never established. At 680× the size,
